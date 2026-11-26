@@ -71,11 +71,7 @@ def ghidra_platform_dir() -> str:
     return f"{sys.platform}_{mach}"
 
 
-def get_ghidra_dir() -> str | None:
-    """Ghidra install dir: env GHIDRA_INSTALL_DIR wins, else the saved conf."""
-    env = os.environ.get("GHIDRA_INSTALL_DIR")
-    if env:
-        return env
+def _ghidra_dir_from_conf() -> str | None:
     if GHIDRA_CONF.is_file():
         for line in GHIDRA_CONF.read_text(encoding="utf-8").splitlines():
             if line.strip().startswith("GHIDRA_INSTALL_DIR="):
@@ -83,6 +79,14 @@ def get_ghidra_dir() -> str | None:
                 if val:
                     return val
     return None
+
+
+def get_ghidra_dir() -> str | None:
+    """Ghidra install dir. The RECORDED path (ghidra.conf, chosen at install via
+    set-ghidra) wins; the GHIDRA_INSTALL_DIR env var is only a fallback. (Env used to
+    win, so a stale env silently overrode a fresh install — doctor then checked the
+    wrong Ghidra.)"""
+    return _ghidra_dir_from_conf() or (os.environ.get("GHIDRA_INSTALL_DIR") or None)
 
 
 def save_ghidra_dir(path: str) -> None:
@@ -857,11 +861,106 @@ def _wiki_status_report() -> dict:
     return res
 
 
-def doctor() -> None:
-    """One-shot preflight: on-disk + config state of every tool/MCP, as JSON.
+# ---------------------------------------------------------------------------
+# Readiness model — ONE vocabulary for every capability.
+#   installed  : binary/package/files on disk
+#   registered : in the agent's MCP config (MCP servers only; null for CLI tools)
+#   attached   : present in the LIVE agent session's tool registry — only the AGENT
+#                can see this (doctor can't), so doctor reports it as "ask-agent"
+#   ready      : can actually do the work. For a backend-dependent MCP (ghidra-mcp)
+#                "attached/connected" is NOT "ready": the bridge server can be connected
+#                while its backend (a running Ghidra + the GhidraMCP plugin) is absent.
+# state is the single verdict doctor can give from on-disk/config facts:
+#   ok | not_installed | not_registered | needs_restart | needs_backend | degraded
+# ---------------------------------------------------------------------------
 
-    NOTE: this cannot see whether an MCP is *attached* to a running agent session —
-    that lives in the agent's own tool registry. After installing, restart the agent.
+def _mcp_registered(reg: dict) -> bool:
+    return any(reg.get(k) for k in ("claude_project", "claude_user", "opencode_project", "opencode_global"))
+
+
+def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
+    out: dict = {}
+
+    # jadx-headless (self-contained: attached ⇒ ready)
+    j_reg = _mcp_registered(jadx)
+    out["jadx_headless"] = {
+        "kind": "mcp", "installed": jadx.get("installed"), "registered": j_reg,
+        "attached": "ask-agent (its tool registry)", "backend_required": False,
+        "state": "ok" if (jadx.get("installed") and j_reg) else ("not_registered" if jadx.get("installed") else "not_installed"),
+        "blocker": None if (jadx.get("installed") and j_reg) else "jadx-headless not installed/registered",
+        "fix": None if (jadx.get("installed") and j_reg) else "run install.sh, then restart the agent",
+        "note": "If registered but its tools aren't in your registry → not attached → restart. Attached ⇒ ready (no backend).",
+    }
+
+    # ghidra-mcp (bridge server + SEPARATE backend: running Ghidra with the GhidraMCP plugin)
+    g_reg = _mcp_registered(ghidra)
+    gd, pl = ghidra.get("ghidra", {}), ghidra.get("plugin", {})
+    decomp = gd.get("decompiler_present")
+    plug = pl.get("present")
+    if not ghidra.get("bridge_installed"):
+        g_state, blk, fix = "not_installed", "ghidra-mcp bridge not installed", "run install.sh (Ghidra + bridge)"
+    elif not g_reg:
+        g_state, blk, fix = "not_registered", "ghidra-mcp bridge not registered", "run install.sh, then restart"
+    elif decomp is False:
+        g_state = "degraded"
+        blk = f"Ghidra at {gd.get('ghidra_dir')} has no decompiler for {gd.get('platform')} — native .so analysis cannot run"
+        fix = "build it (manage_mcp.py build-ghidra-natives) or, on macOS, `brew install ghidra`; the official zip has no macOS decompiler"
+    elif plug is False:
+        g_state = "needs_backend"
+        blk = ("the bridge is installed/registered and the MCP SERVER will connect, but its BACKEND is absent: "
+               "the GhidraMCP plugin isn't installed in Ghidra, so every ghidra-mcp tool CALL fails. "
+               "'connected' in OpenCode only means the bridge launched, not that it can do work.")
+        fix = "install the GhidraMCP plugin into Ghidra (File > Install Extensions), enable it, and start Ghidra; then the bridge can connect"
+    else:
+        g_state, blk, fix = "backend_unverified", None, None
+    out["ghidra_mcp"] = {
+        "kind": "mcp", "installed": ghidra.get("bridge_installed"), "registered": g_reg,
+        "attached": "ask-agent (its tool registry)", "backend_required": True,
+        "backend": {"ghidra_dir": gd.get("ghidra_dir"), "decompiler_present": decomp,
+                    "plugin_installed": plug, "ghidra_running_and_reachable": "ask-agent (call a ghidra-mcp tool)"},
+        "state": g_state, "blocker": blk, "fix": fix,
+        "note": ("Readiness has TWO parts: (1) the bridge server attaches to the agent; (2) its backend — a RUNNING "
+                 "Ghidra with the GhidraMCP plugin and this platform's decompiler — must be reachable. The agent "
+                 "confirms (2) by calling a ghidra-mcp tool; a connection/no-instance error = backend not ready, "
+                 "NOT 'the MCP is missing'."),
+    }
+
+    # llm-re-wiki (optional; attaches only if its venv can import mcp)
+    k_reg = kb.get("installed") and (kb.get("claude") or kb.get("opencode"))
+    if not kb.get("installed"):
+        k_state, blk, fix = "not_installed", None, "optional — install via install.sh if you want KB grounding"
+    elif not k_reg:
+        k_state, blk, fix = "not_registered", None, "optional — register via install.sh --kb-path"
+    elif kb.get("mcp_importable") is False:
+        k_state = "degraded"
+        blk = f"KB registered but its server can't start (venv is Python {kb.get('python_version')}, needs 3.10+ with `mcp`)"
+        fix = "re-run install.sh (rebuilds the KB venv on 3.10+); until then it shows 'failed' in the agent"
+    else:
+        k_state, blk, fix = "ok", None, None
+    out["llm_re_wiki"] = {
+        "kind": "mcp", "optional": True, "installed": kb.get("installed"), "registered": bool(k_reg),
+        "attached": "ask-agent", "backend_required": False, "state": k_state, "blocker": blk, "fix": fix,
+        "note": "Optional and read-only. If its venv imports `mcp` it will attach and is then ready; a missing KB never blocks analysis.",
+    }
+
+    # CLI toolchain (installed ⇒ ready; no attach/backend)
+    missing = [k for k, v in (toolchain.get("tools") or {}).items() if not v]
+    out["toolchain"] = {
+        "kind": "cli", "installed": toolchain.get("all_present"), "registered": None, "attached": None,
+        "backend_required": False, "state": "ok" if toolchain.get("all_present") else "not_installed",
+        "blocker": None if toolchain.get("all_present") else f"missing: {', '.join(missing)}",
+        "fix": None if toolchain.get("all_present") else "install the missing tools (see README prerequisites)",
+    }
+    return out
+
+
+def doctor() -> None:
+    """One-shot preflight: on-disk + config state of every tool/MCP, as JSON, plus a
+    uniform `readiness` verdict per capability (see the readiness model above).
+
+    NOTE: doctor sees installed/registered/backend-on-disk. It CANNOT see whether an MCP
+    is ATTACHED to a live session, nor whether ghidra-mcp's backend (a running Ghidra) is
+    reachable — those are the agent's to confirm by calling a tool. After installing, restart.
     """
     import platform as _plat
 
@@ -890,20 +989,29 @@ def doctor() -> None:
         except Exception:
             solvers[mod] = False
 
+    kb = _wiki_status_report()
+    conf_dir = _ghidra_dir_from_conf()
+    env_dir = os.environ.get("GHIDRA_INSTALL_DIR")
     report = {
         "platform": {"os": sys.platform, "arch": _plat.machine(), "ghidra_os_dir": ghidra_platform_dir()},
         "install": {"andre_home": os.environ.get("ANDRE_HOME"), "workspace_root": str(WORKSPACE_ROOT),
                     "mode": "global" if os.environ.get("ANDRE_HOME") else "dev/project"},
-        "note": ("On-disk/config state only. Whether an MCP is ATTACHED to this agent session is "
-                 "visible only in the agent's tool registry — restart the agent after any install. "
-                 "If something is missing, run install.sh (do not install mid-analysis)."),
+        "note": ("Layers: installed → registered → attached → ready. doctor sees installed/registered and "
+                 "backend-on-disk; ATTACHED (tools in the live session) and ghidra-mcp BACKEND reachability "
+                 "are the agent's to confirm by calling a tool. 'connected' ≠ 'ready'. Restart after any install; "
+                 "if something is missing, run install.sh (do not install mid-analysis)."),
+        "readiness": _readiness(jadx, ghidra, kb, toolchain),
         "toolchain": toolchain,
         "jadx_headless": jadx,
         "ghidra_mcp": ghidra,
-        "llm_re_wiki": _wiki_status_report(),
+        "llm_re_wiki": kb,
         "apkid": {"installed": bool(shutil.which("apkid"))},
         "native_solvers": solvers,
     }
+    if env_dir and conf_dir and os.path.abspath(os.path.expanduser(env_dir)) != os.path.abspath(os.path.expanduser(conf_dir)):
+        report["ghidra_mcp"]["path_warning"] = (
+            f"GHIDRA_INSTALL_DIR env ({env_dir}) differs from the recorded path ({conf_dir}); the recorded one is used. "
+            "Unset the env var or re-run set-ghidra if the env one is the install you actually use.")
     print(json.dumps(report, indent=2))
 
 

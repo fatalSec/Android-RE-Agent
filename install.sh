@@ -280,25 +280,32 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     print("  [!] doctor output unreadable — run: python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor"); sys.exit(0)
-def line(ok, msg): print(("  [✓] " if ok else "  [!] ") + msg)
-t = d.get("toolchain", {})
-missing = [k for k, v in t.get("tools", {}).items() if not v]
-line(t.get("all_present"), "APK toolchain" + ("" if not missing else " — missing: " + ", ".join(missing)))
-j = d.get("jadx_headless", {})
-line(j.get("installed") and (j.get("opencode_global") or j.get("claude_user")), "jadx-headless MCP registered")
-g = d.get("ghidra_mcp", {}); gd = g.get("ghidra", {}); pl = g.get("plugin", {})
-if gd.get("ghidra_dir"):
-    line(gd.get("decompiler_present"), "Ghidra decompiler (%s): %s" % (gd.get("platform"), "present" if gd.get("decompiler_present") else "MISSING — native .so analysis blocked"))
-    line(g.get("bridge_installed"), "ghidra-mcp bridge installed")
-    line(pl.get("present"), "GhidraMCP plugin: " + ("installed" if pl.get("present") else "NOT found — install it in Ghidra (File > Install Extensions) and enable it"))
-else:
-    print("  [-] Ghidra: not configured (optional — needed only for native .so analysis)")
-k = d.get("llm_re_wiki", {})
-if k.get("installed") and (k.get("claude") or k.get("opencode")):
-    line(k.get("mcp_importable"), "llm-re-wiki KB server: " + ("can start" if k.get("mcp_importable") else "CANNOT start (old Python) — re-run install.sh"))
-else:
-    print("  [-] llm-re-wiki KB: not registered (optional)")
+# One readiness verdict per capability, from the same model the agent uses.
+GLYPH = {"ok": "  [✓] ", "backend_unverified": "  [~] ", "needs_backend": "  [!] ",
+         "degraded": "  [!] ", "needs_restart": "  [~] ", "not_registered": "  [!] ",
+         "not_installed": "  [-] "}
+LABEL = {"jadx_headless": "jadx-headless (Java/Smali)", "ghidra_mcp": "ghidra-mcp (native)",
+         "llm_re_wiki": "llm-re-wiki KB (optional)", "toolchain": "APK toolchain"}
+r = d.get("readiness", {})
+order = ["toolchain", "jadx_headless", "ghidra_mcp", "llm_re_wiki"]
+for cap in order:
+    v = r.get(cap);  rest = {k: r[k] for k in r if k not in order}
+    if not v: continue
+    st = v.get("state", "?")
+    msg = LABEL.get(cap, cap)
+    if st in ("ok",):
+        msg += ": ready" + (" — restart so it attaches" if v.get("kind") == "mcp" else "")
+    elif st == "backend_unverified":
+        msg += ": bridge ready on disk — start Ghidra with the plugin; the agent confirms by calling a tool"
+    else:
+        msg += ": " + (v.get("blocker") or st)
+    print(GLYPH.get(st, "  [!] ") + msg)
+    if v.get("fix") and st not in ("ok", "backend_unverified"):
+        print("        fix: " + v["fix"])
+pw = d.get("ghidra_mcp", {}).get("path_warning")
+if pw: print("  [!] " + pw)
 '
+info "'connected' in your agent means a server attached, not that it can do work — see ghidra-mcp above."
 info "Full details: python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor"
 
 # Step 7: Done ----------------------------------------------------------------

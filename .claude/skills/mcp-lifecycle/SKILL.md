@@ -23,7 +23,7 @@ The `install` / `uninstall` / `wiki add|remove` / `download-ghidra` actions belo
 ## Rules
 1. **Provisioning is `install.sh`, never a mid-analysis action.** The agent doesn't install/register/uninstall engines during a session; it points the user at `./install.sh` + a restart. (The low-level ops below run only when the user explicitly asks.)
 2. After installing an engine, run the `test` action to verify the stdio handshake and report the discovered tools.
-3. "Installed" is not "usable" for `ghidra-mcp`: the bridge being present doesn't mean Ghidra is running with the plugin and the target loaded (see `native-analysis`). Report both.
+3. **Four readiness layers — never collapse them** (full model in `AGENTS.md` → Readiness model): **installed** (on disk) → **registered** (in MCP config) → **attached** (tools in your live session — only the agent sees this; a fresh register attaches only after a restart) → **ready** (can do work). For most engines attached ⇒ ready; for **`ghidra-mcp`** it does **not** — attached means only the bridge *server* launched ("connected" in OpenCode), which still needs its backend (a running Ghidra + GhidraMCP plugin + this platform's decompiler). Report a backend/decompiler problem as exactly that, never as "the MCP is missing". `doctor` emits a per-capability `readiness` verdict (`state` + `blocker` + `fix`); relay its `blocker`/`fix` verbatim.
 4. The KB is **optional**: its absence is never a blocker for analysis. Mention it once as an add-on (`./install.sh`), then proceed without it.
 
 ---
@@ -34,15 +34,16 @@ The `install` / `uninstall` / `wiki add|remove` / `download-ghidra` actions belo
 Check a capability's MCP only when a task reaches the branch that needs it (jadx for Java/Smali, `ghidra-mcp` for native `.so`, `llm-re-wiki` for KB queries). Cheapest first:
 
 1. **Registry first (free).** If the capability's tools are already in your active registry (`load_apk`/`get_class_source` for jadx, the `ghidra-mcp` tools, `kb_search` for the KB), just use them.
-2. **`doctor` only when they're absent:**
+2. **`doctor` only when they're absent** — read its `readiness` block (one verdict per capability: `state` + `blocker` + `fix`) and relay the `blocker`/`fix` verbatim rather than guessing:
    ```bash
    python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor
    ```
-   Then route — **you do not install mid-session**:
-   - **installed but not attached** → the user **restarts** (`/mcp` in Claude Code; `opencode -c`), then continue.
-   - **not installed** → the user runs **`./install.sh`** (it prompts for Ghidra and the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts), then restarts.
-   - **Ghidra present but `decompiler_present: false`** → that install can't decompile here; the user builds its natives (`manage_mcp.py build-ghidra-natives`) or, on macOS, switches to `brew install ghidra` — re-running `./install.sh` offers both. A fresh download doesn't help on macOS (no macOS decompiler in the official zip). Do **not** hand-roll a headless/`analyzeHeadless` workaround.
-   - **`plugin.present: false`** → the GhidraMCP extension isn't installed; the user installs it in Ghidra (File > Install Extensions), enables it, and starts Ghidra.
+   Then route by `state` — **you do not install mid-session**:
+   - **`not_installed`** → the user runs **`./install.sh`** (it prompts for Ghidra and the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts), then restarts.
+   - **`not_registered`** → engine present but not in MCP config; the user re-runs `./install.sh`, then restarts.
+   - **`needs_restart`** (installed+registered but not attached) → the user **restarts** (`/mcp` in Claude Code; `opencode -c`), then continue.
+   - **`needs_backend`** (`ghidra-mcp` only) → the bridge will attach/"connect" but its backend is absent: the GhidraMCP plugin isn't installed/running in Ghidra, so every `ghidra-mcp` call fails. *This is not "the MCP is missing".* The user installs+enables the plugin (Ghidra → File > Install Extensions) and starts Ghidra. Confirm with a live `list_instances` probe once attached (see `native-analysis` §3).
+   - **`degraded`** (`ghidra-mcp` only) → Ghidra present but `decompiler_present: false`, so it can't decompile here; the user builds its natives (`manage_mcp.py build-ghidra-natives`) or, on macOS, switches to `brew install ghidra` — re-running `./install.sh` offers both. A fresh download doesn't help on macOS (no macOS decompiler in the official zip). Do **not** hand-roll a headless/`analyzeHeadless` workaround.
    - **KB registered but `mcp_importable: false`** → its server can't start (old Python); the user re-runs `./install.sh`. Proceed without the KB meanwhile — it's optional.
 
 > **This is a gate, not a warning (AGENTS.md preflight).** If an *engine* the task needs is missing/not attached, stop and report the blocker + fix first — don't silently start the parts that happen to work. A reduced CLI-only pass is offered as a user choice, never the default. A missing KB never gates anything.

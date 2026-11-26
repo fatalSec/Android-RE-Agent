@@ -8,13 +8,20 @@ Analyze and modify only APKs the user owns or is explicitly authorized to test (
 ## Setup & preflight (provisioning is one-time, out of session)
 All tools and MCP servers are installed **once** by the repo's **`./install.sh`** (the user runs it in a terminal, then restarts so the MCPs attach) and removed by **`./uninstall.sh`**. `install.sh` installs the toolkit to a stable home (`~/.android-re-agent`) and registers the MCP **engines at user scope** (so they attach in any project). You run the agent by opening your CLI **inside that home** — `cd ~/.android-re-agent && opencode` (or `claude`) — where this `AGENTS.md` / `CLAUDE.md` and the `.claude/skills` load as the project's instructions. The agent itself **never installs mid-analysis** — installs only attach to a *new* session, so doing it mid-task just wastes effort (this is the exact failure the design avoids).
 
-Before real analysis, **preflight**:
-1. **Registry first** — check your own active tool registry for the capability you need; if its tools are there, proceed.
-2. **Else `doctor`** — run `python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor` for on-disk/config state, then route:
-   - installed **but not attached** → ask the user to **restart** the agent (`/mcp`, or `opencode -c`);
-   - **not installed** → ask the user to run **`./install.sh`** from the agent home (it prompts for Ghidra — `brew install ghidra` on macOS, an existing path, or download — and offers the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts);
-   - Ghidra present but **no decompiler for this platform** → tell the user to build its natives (`python3 .claude/skills/mcp-lifecycle/manage_mcp.py build-ghidra-natives`, needs JDK 21+ and a C++ compiler) or, on macOS, switch to `brew install ghidra`; re-running `./install.sh` offers both. A plain download does **not** fix this on macOS (the official zip has no macOS decompiler);
-   - Ghidra fine but the **GhidraMCP plugin** missing / Ghidra not running → the user installs and enables the plugin and starts Ghidra (doctor reports the plugin).
+### Readiness model (every tool/MCP has four layers)
+A capability is usable only when it reaches the top layer. Never collapse these — most "it's connected but failing" confusion is treating a lower layer as the top one:
+1. **installed** — the binary/package/files exist on disk (`doctor`).
+2. **registered** — configured in the agent's MCP config (`doctor`; MCP servers only).
+3. **attached** — its tools are in *your live session's registry*. Only **you** can see this (doctor can't). A freshly registered server attaches only after a **restart**.
+4. **ready** — it can actually do the work. For most tools, attached ⇒ ready. For a **backend-dependent** MCP it is not: **`ghidra-mcp` attaching (OpenCode shows it "connected") only means the bridge *server* launched** — it still needs its backend, a **running Ghidra with the GhidraMCP plugin and this platform's decompiler**. "Connected" ≠ "ready".
+
+### Preflight (per capability the task needs)
+1. **Registry first** — are the capability's tools in your active registry? If no → it's **not attached**: if `doctor` says it's installed+registered, the fix is **restart**; otherwise **run `./install.sh`**. Stop here with that fix (the preflight gate).
+2. **Ready probe (only for backend-dependent tools, i.e. `ghidra-mcp`)** — being attached is not enough. Make one cheap bridge call (e.g. `list_instances` / `check_tools`). Classify the result and give the matching fix — **never report a backend problem as "the MCP is missing":**
+   - probe succeeds → **ready**, proceed.
+   - probe errors with connection-refused / no-instance / no-backend → **backend not ready**: Ghidra isn't running with the GhidraMCP plugin. Fix: the user installs+enables the plugin (Ghidra → File > Install Extensions) and starts Ghidra. (`doctor` → `readiness.ghidra_mcp` state `needs_backend` / `plugin_installed`.)
+   - a decompile call fails with "no decompiler" → **degraded**: this platform's native decompiler is missing. Fix: `manage_mcp.py build-ghidra-natives` (JDK 21+ & a C++ compiler) or, on macOS, `brew install ghidra`. A plain re-download does **not** fix this on macOS. (`doctor` state `degraded`.)
+3. **`doctor` for anything you can't see** — `python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor` returns a uniform `readiness` verdict per capability (`state` + `blocker` + `fix`). Relay its `blocker`/`fix` verbatim rather than guessing. Not installed → `./install.sh` (it prompts for Ghidra — brew / existing path / download — and offers the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts).
 
 **Preflight is a gate, not a warning.** Work out which capabilities the *requested task* needs, then: if any of them is not attached/working, **stop — do not begin the analysis.** Lead with the blockers and their fixes (restart / `./install.sh` / repair Ghidra) as the main message and wait for the user. Do **not** quietly start a partial/CLI-only pass and bury the blockers behind "I'll flag the rest" — a half-configured run looks like a real analysis and gets redone once the engines attach. The gate is **scoped**: a task that genuinely needs no MCP (e.g. "just unzip and list strings") isn't blocked on one that's missing. A reduced CLI-only pass while engines are down happens **only if the user explicitly chooses it** (offer it the same way an `ask` decision does — "fix & restart for the full analysis, or want the CLI-only recon now?"), never as the default.
 
