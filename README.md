@@ -50,6 +50,7 @@ It reports the toolchain, the engines' registration, whether Ghidra has its plat
   | Skill | Purpose |
   | :--- | :--- |
   | `mcp-lifecycle` | Preflight (`doctor`), status, self-tests, and the low-level ops behind `install.sh` / `uninstall.sh`. |
+  | `knowledge-base` | Query the optional `llm-re-wiki` KB (`kb_search`/`kb_index`/`kb_read`) to ground analysis before/during a task, then verify against the target. No-op when the KB isn't registered. |
   | `java-analysis` | Java & Smali RE: triage, quick wins, RASP, anti-analysis. Includes the jadx-headless tool reference. |
   | `native-analysis` | Native `.so` / JNI / JNA / SVC analysis via Ghidra: triage, quick wins, anti-analysis, RASP. |
   | `apk-repack` | `apktool d`, then rebuild → align → sign → verify APKs. |

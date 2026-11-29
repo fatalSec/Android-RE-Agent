@@ -6,6 +6,8 @@ Loaded on demand from `native-analysis`. Assumes the SKILL.md triage, the Ghidra
 
 **Authorized testing only** (`authorization_unclear` is a locked decision — confirm per the Decision policy if in doubt). This skill *locates and explains* checks; actually **neutralizing** one (patch/NOP) is **`→ Decision point: modify_target`** (locked). Reporting stays factual (which function/offset or branch), not a cracking recipe.
 
+**KB first (when the KB is registered).** Before you sweep the `.so` for RASP symbols/imports, invoke the `knowledge-base` skill for the technique or named product — `kb_search("frida detection native")`, `kb_search("magisk detection native")`, `kb_search("ptrace")`, `kb_search("text section integrity check")`, `kb_search("<vendor>", topic="protectors")`. Let the exact `/proc` paths, import names, syscall stubs, and offsets it returns drive where you look; don't sweep from memory first. (KB not registered → use the vectors below directly.)
+
 **Two cross-cutting facts:**
 - Native RASP routinely uses **direct `SVC`** (not libc) to dodge Frida hooks on `openat`/`ptrace` → resolve those via `references/anti-analysis.md` §2.
 - Reaction is often **decoupled** from detection (deferred crash, data corruption, watchdog pthread re-checking, or a verdict sent to a backend). Enumerate every consumer of a verdict (Ghidra xrefs) before assuming one patch neutralizes it.

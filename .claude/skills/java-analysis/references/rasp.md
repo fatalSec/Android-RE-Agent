@@ -6,11 +6,12 @@ Loaded on demand from `java-analysis`. Assumes the SKILL.md tool table, triage s
 
 **Authorized testing only** (`authorization_unclear` is a locked decision — confirm per the Decision policy if in doubt). This skill *locates and explains* checks; actually **neutralizing** one (patch/NOP) is **`→ Decision point: modify_target`** (locked). Reporting stays factual (which method to stub/return, which smali branch to patch), not a distribution-ready cracking recipe.
 
-**Two-pass method**
-1. **Plain-text pass** — code-search the literals below. Hits give you the class/method directly.
+**Method — KB first, then sweep, then pivot**
+0. **KB first (when the KB is registered).** Before you code-search *anything*, invoke the `knowledge-base` skill for the category and any suspected product — `kb_search("RootBeer")`, `kb_search("magisk detection")`, `kb_search("frida detection")`, `kb_search("TracerPid")`, `kb_search("<vendor>", topic="protectors")` — and let what it returns (the exact packages, paths, class names, known signatures) **define the literals you search for**. Do **not** sweep `frida`/`magisk`/`ptrace`/`TracerPid` from memory first — that is precisely the miss the KB exists to prevent. (KB not registered → skip to step 1 and use the literals below.)
+1. **Plain-text pass** — code-search the KB-derived terms *plus* the literals below. Hits give you the class/method directly.
 2. **Zero-hits pivot** — if a protected app returns little or nothing, the checks are almost certainly hidden by string encryption / reflection / native code. Switch to `references/anti-analysis.md` (§2 strings, §3 reflection) and to `native-analysis` — do **not** conclude "no protection".
 
-Many RASP products centralize these in one SDK; identify it first: `kb_search("<vendor>", topic="protectors")` (e.g. DexGuard/Guardsquare, Promon SHIELD, AppSealing, Build38, zimperium, freeRASP, RootBeer) and read the profile before hand-searching.
+Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_search("<vendor>", topic="protectors")` — e.g. DexGuard/Guardsquare, Promon SHIELD, AppSealing, Build38, zimperium, freeRASP, RootBeer) and reading its profile short-cuts most of the hand-searching below.
 
 ---
 
@@ -25,7 +26,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** class+method of each check and the action on detection (exit/crash/silent flag). For testing, note the method whose boolean result to invert or the smali `if-*` to patch. Native `ptrace(PTRACE_TRACEME)` → hand to `native-analysis` (SVC/`ptrace` section).
 
-**KB:** `kb_search("TracerPid")`, `kb_search("anti-debug android")`.
+**KB (use in step 0, before the sweep):** `kb_search("TracerPid")`, `kb_search("anti-debug android")`.
 
 ---
 
@@ -44,7 +45,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** enumerate the techniques used, the aggregator method, and the on-detection action. For testing, identify the single boolean sink to neutralize.
 
-**KB:** `kb_search("RootBeer")`, `kb_search("magisk detection")`, `kb_search("su path")`.
+**KB (use in step 0, before the sweep):** `kb_search("RootBeer")`, `kb_search("magisk detection")`, `kb_search("su path")`.
 
 ---
 
@@ -59,7 +60,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** which signals are checked and the combining logic (any-one vs scored). For testing, note which properties/returns to spoof.
 
-**KB:** `kb_search("emulator detection")`, `kb_search("goldfish ranchu")`, `kb_search("qemu props")`.
+**KB (use in step 0, before the sweep):** `kb_search("emulator detection")`, `kb_search("goldfish ranchu")`, `kb_search("qemu props")`.
 
 ---
 
@@ -79,7 +80,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** list the frameworks targeted and each detection vector (port, maps scan, thread names, stack trace, native). For testing, note the sink method and whether detection is in Java or the `.so`.
 
-**KB:** `kb_search("frida detection")`, `kb_search("xposed detection")`, `kb_search("/proc/self/maps")`, protector profile for productized anti-hook.
+**KB (use in step 0, before the sweep):** `kb_search("frida detection")`, `kb_search("xposed detection")`, `kb_search("/proc/self/maps")`, protector profile for productized anti-hook.
 
 ---
 
@@ -96,7 +97,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** the hardcoded expected hash/package/installer, where it's compared, and the on-detection action. **Flag explicitly which of these your resign will trip** and (for testing) the boolean sink or the hardcoded hash to patch. Note native integrity checks (a `.so` CRC-ing the DEX) → `native-analysis`.
 
-**KB:** `kb_search("signature verification bypass")`, `kb_search("APK integrity check")`, `kb_search("installer package check")`.
+**KB (use in step 0, before the sweep):** `kb_search("signature verification bypass")`, `kb_search("APK integrity check")`, `kb_search("installer package check")`.
 
 ---
 
@@ -112,7 +113,7 @@ Many RASP products centralize these in one SDK; identify it first: `kb_search("<
 
 **Analysis/report:** whether the verdict is checked **locally** (patchable) or **server-side** (not — the token/nonce round-trips to a backend). Say which; for server-side attestation, note that static patching won't help and the finding is "remote integrity gate present." Trace the nonce source and where the token is sent.
 
-**KB:** `kb_search("Play Integrity")`, `kb_search("SafetyNet attestation")`, `kb_search("ctsProfileMatch")`.
+**KB (use in step 0, before the sweep):** `kb_search("Play Integrity")`, `kb_search("SafetyNet attestation")`, `kb_search("ctsProfileMatch")`.
 
 ---
 

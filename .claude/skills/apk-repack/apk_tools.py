@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
@@ -322,12 +323,84 @@ def cmd_repack(
         temp_aligned.unlink(missing_ok=True)
 
 
+SPLIT_BUNDLE_EXT = {".apks", ".xapk", ".apkm"}
+
+
+def _apk_entries(path: Path) -> set[str]:
+    try:
+        with zipfile.ZipFile(path) as z:
+            return set(z.namelist())
+    except Exception:
+        return set()
+
+
+def cmd_detect(path_str: str) -> None:
+    """Classify the input as a single base APK vs a split set / app bundle.
+
+    Dependency-free (zipfile + globbing). `needs_merge: true` means the input is NOT a
+    single installable/decodable APK — merging the splits is a user-gated decision
+    (`split_apk_merge` in hitl-policy.yaml). This tool only DETECTS; it does not merge.
+    """
+    p = Path(path_str).expanduser()
+    out: dict = {"input": str(p), "input_type": None, "needs_merge": False, "members": [], "note": ""}
+    if not p.exists():
+        out.update(input_type="missing", note="Path not found.")
+        print(json.dumps(out, indent=2)); return
+
+    ext = p.suffix.lower()
+    if p.is_dir():
+        apks = sorted(str(x) for x in p.glob("*.apk"))
+        out["members"] = apks
+        if len(apks) > 1:
+            out.update(input_type="split_set_dir", needs_merge=True,
+                       note="Directory holds multiple APKs (base + config splits). Merge is user-gated.")
+        elif len(apks) == 1:
+            out.update(input_type="single_apk", note="One APK in the directory.")
+        else:
+            out.update(input_type="unknown", note="No .apk files in the directory.")
+    elif ext == ".aab":
+        out.update(input_type="app_bundle", needs_merge=True,
+                   note="Android App Bundle (.aab) — not installable as-is; building an APK needs bundletool (external). User-gated.")
+    elif ext in SPLIT_BUNDLE_EXT:
+        apks = sorted(n for n in _apk_entries(p) if n.lower().endswith(".apk"))
+        out["members"] = apks
+        out.update(input_type="bundle_archive", needs_merge=len(apks) > 1,
+                   note=f"{ext} archive containing {len(apks)} APK(s). Merging config splits into the base is user-gated.")
+    elif ext == ".apk":
+        names = _apk_entries(p)
+        has_dex = any(n.startswith("classes") and n.endswith(".dex") for n in names)
+        has_res = "resources.arsc" in names
+        siblings = sorted(
+            str(x) for x in p.parent.glob("*.apk")
+            if x.resolve() != p.resolve()
+            and (x.name.startswith(("split_", "config.")) or ".config." in x.name or "split" in x.name.lower())
+        )
+        out["members"] = siblings
+        if siblings:
+            out.update(input_type="split_base_apk", needs_merge=True,
+                       note="Lone base APK, but sibling split/config APKs are in the same folder — this is a split install. "
+                            "Decoding/rebuilding the base alone drops those splits (often the native libs). Merge is user-gated.")
+        elif not has_dex:
+            out.update(input_type="config_split_apk", needs_merge=True,
+                       note="No classes.dex — looks like a config split (ABI/density), not a complete base. The full split set is needed.")
+        else:
+            out.update(input_type="single_apk", needs_merge=False,
+                       note="Self-contained base APK (has classes.dex" + (" and resources.arsc" if has_res else "") + ").")
+    else:
+        out.update(input_type="unknown", note=f"Unrecognized input extension '{ext}'.")
+    print(json.dumps(out, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="APK Rebuild, Align & Resign Tool (unpack with `apktool d` directly)")
     sub = parser.add_subparsers(dest="action", required=True)
 
     # check
     sub.add_parser("check", help="Check availability of apktool, zipalign, apksigner, keytool, and java")
+
+    # detect (split APK / app bundle vs single base APK)
+    p_det = sub.add_parser("detect", help="Classify input: single base APK vs split set / app bundle (needs_merge)")
+    p_det.add_argument("path", help="APK, directory of APKs, or .apks/.xapk/.apkm/.aab to classify")
 
     # repack (the only resigning path)
     p_rep = sub.add_parser("repack", help="Rebuild, align, sign, and verify an APK from a decompiled directory")
@@ -346,6 +419,8 @@ def main() -> None:
 
     if args.action == "check":
         cmd_check()
+    elif args.action == "detect":
+        cmd_detect(args.path)
     elif args.action == "repack":
         cmd_repack(
             args.dir,

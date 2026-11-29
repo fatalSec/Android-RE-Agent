@@ -68,10 +68,14 @@ Usage: ./install.sh [options]
 
 Options:
   --dir <path>     Install home (default: ~/.android-re-agent; or \$ANDRE_HOME)
-  --ghidra <dir>   Your existing Ghidra install (validated, never downloaded)
+  --ghidra <dir>   Your existing Ghidra ${GHIDRA_MCP_GHIDRA_VER:-12.2} install (used headless; never downloaded)
   --kb-path <dir>  Register an existing llm-re-wiki checkout
   -y, --yes        Non-interactive (accept defaults)
   -h, --help       Show this help
+
+The native engine (ghidra-mcp) runs HEADLESS — no GUI, no plugin, no manual
+Ghidra start. It is built once from source, so it needs: Ghidra 12.2, JDK 25,
+Maven 3.9+, and Python 3.10+. Override the pin with \$ANDRE_GHIDRA_MCP_REF.
 EOF
     exit 0
 }
@@ -141,87 +145,188 @@ chmod +x "$TARGET_DIR"/*.sh 2>/dev/null || true
 step "Installing jadx-headless MCP (user scope)"
 "$PY" "$MGR" install jadx-headless --global || warn "jadx-headless install reported an error."
 
-step "Ghidra (native engine)"
-GHIDRA_READY=0; GHIDRA_PATH=""; GHIDRA_INTERACTIVE=0
-IS_MAC=0; [ "$(uname -s)" = "Darwin" ] && IS_MAC=1
-HAS_BREW=0; command -v brew >/dev/null 2>&1 && HAS_BREW=1
+step "Ghidra headless MCP (native engine)"
+# bethington/ghidra-mcp in HEADLESS mode: a standalone server (no GUI, no plugin, no
+# manual Ghidra start) + the MCP bridge. A small launcher auto-starts the server, then
+# runs the bridge. Generic (no OS/brew specifics); builds once; skips with a fix if a
+# build prerequisite is absent (no GUI fallback).
+GHIDRA_MCP_REPO="${ANDRE_GHIDRA_MCP_REPO:-https://github.com/bethington/ghidra-mcp.git}"
+GHIDRA_MCP_REF="${ANDRE_GHIDRA_MCP_REF:-v7.1.0}"       # pinned; targets Ghidra 12.2 / JDK 25
+GHIDRA_MCP_GHIDRA_VER="12.2"                           # version GHIDRA_MCP_REF is built against
+GHIDRA_MCP_PORT="${GHIDRA_MCP_PORT:-8089}"
+MCP_TOOLS="$TARGET_DIR/.mcp-tools"
+GMC_DIR="$MCP_TOOLS/ghidra-mcp"                        # clone + built headless jar
+GMC_VENV="$MCP_TOOLS/ghidra-mcp-bridge/.venv"          # bridge venv (bridge-mcp-ghidra)
+GMC_WRAP="$MCP_TOOLS/ghidra-mcp-serve.sh"             # MCP launcher (server + bridge)
+GHIDRA_PATH=""
 
-ghidra_brew() {  # macOS: Homebrew's `ghidra` formula builds the decompiler for this Mac
-    info "Installing Ghidra with Homebrew (builds its native decompiler; this can take a while)..."
-    if brew install ghidra; then GHIDRA_PATH="$(brew --prefix ghidra)/libexec"; ok "Ghidra (Homebrew): $GHIDRA_PATH"; return 0; fi
-    warn "brew install ghidra failed."; return 1
+ghidra_root_of() {  # path (a dir, or a ghidraRun/ghidra launcher) -> the Ghidra install ROOT, else ""
+    local c="$1" r d i=0
+    [ -n "$c" ] || { echo ""; return; }
+    # If it's a launcher/symlink, resolve one hop and start from its directory.
+    if [ -L "$c" ]; then r="$(readlink "$c" 2>/dev/null)"; case "$r" in /*) c="$r";; ?*) c="$(cd "$(dirname "$c")" 2>/dev/null && cd "$(dirname "$r")" 2>/dev/null && pwd)/$(basename "$r")";; esac; fi
+    [ -d "$c" ] && d="$c" || d="$(dirname "$c")"
+    # Walk up a few levels looking for the Ghidra install marker.
+    while [ "$i" -lt 6 ] && [ -n "$d" ] && [ "$d" != "/" ]; do
+        [ -f "$d/Ghidra/application.properties" ] && { echo "$d"; return; }
+        d="$(dirname "$d")"; i=$((i+1))
+    done
+    echo ""
 }
-ghidra_check() {  # path -> 0 decompiler present, 3 no decompiler for this platform, 1 path missing
-    local rc=0
-    "$PY" "$MGR" set-ghidra "$1" >/dev/null || rc=$?
-    return $rc
+ghidra_detect() {  # echo a real Ghidra install ROOT, generically, else nothing
+    local c p
+    command -v brew >/dev/null 2>&1 && { p="$(ghidra_root_of "$(brew --prefix ghidra 2>/dev/null)/libexec")"; [ -n "$p" ] && { echo "$p"; return; }; }
+    for c in "$(command -v ghidraRun 2>/dev/null)" "$(command -v ghidra 2>/dev/null)"; do
+        p="$(ghidra_root_of "$c")"; [ -n "$p" ] && { echo "$p"; return; }
+    done
+    p="$(sed -n 's/^GHIDRA_INSTALL_DIR=//p' "$MCP_TOOLS/ghidra.conf" 2>/dev/null | head -1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//')"
+    [ -n "$p" ] && [ -f "$p/Ghidra/application.properties" ] && { echo "$p"; return; }
+    echo ""
 }
-ghidra_fix_cmds() {  # print the fixes instead of prompting
-    info "Fix — build the natives:  cd \"$1/support/gradle\" && ./gradlew buildNatives   (JDK 21+ and a C++ compiler; several minutes)"
-    info "                 or run:  $PY $MGR build-ghidra-natives \"$1\""
-    [ "$IS_MAC" -eq 1 ] && info "     or on macOS use:  brew install ghidra  &&  $TARGET_DIR/install.sh --ghidra \"\$(brew --prefix ghidra)/libexec\""
-}
-ghidra_no_decompiler() {  # path — offer build / brew / continue (interactive) or print fixes
-    local g="$1"
-    warn "This Ghidra has no native decompiler for this platform — native .so analysis won't work until it does."
-    if [ "$GHIDRA_INTERACTIVE" -eq 0 ]; then ghidra_fix_cmds "$g"; return; fi
-    local brew_opt="" def="b"
-    [ "$IS_MAC" -eq 1 ] && [ "$HAS_BREW" -eq 1 ] && brew_opt=", [h]omebrew install ghidra instead"
-    case "$(prompt_user "  [b]uild the natives now (JDK 21+ and a C++ compiler, several minutes)${brew_opt}, or [c]ontinue without decompiling? [default $def]: " "$def")" in
-        h|H) if [ -n "$brew_opt" ] && ghidra_brew; then
-                 if ghidra_check "$GHIDRA_PATH"; then ok "Decompiler present."; else warn "Homebrew Ghidra still has no decompiler for this platform."; ghidra_fix_cmds "$GHIDRA_PATH"; fi
-             else ghidra_fix_cmds "$g"; fi ;;
-        c|C) warn "Continuing without a decompiler — native .so analysis will be blocked until it's fixed:"; ghidra_fix_cmds "$g" ;;
-        *)   if "$PY" "$MGR" build-ghidra-natives "$g"; then ok "Decompiler built."
-             else warn "Native build failed — continuing without a decompiler."; ghidra_fix_cmds "$g"; fi ;;
-    esac
-}
-
-if [ -n "$ARG_GHIDRA" ]; then
-    GHIDRA_PATH="$ARG_GHIDRA"                      # explicit path: check, print fixes, never prompt
-elif [ "$ARG_YES" -eq 0 ]; then
-    GHIDRA_INTERACTIVE=1
-    if [ "$IS_MAC" -eq 1 ] && [ "$HAS_BREW" -eq 1 ]; then
-        PROMPT="Ghidra — [b]rew install ghidra (recommended: includes the built decompiler), [p]ath to an existing install, [d]ownload the official zip, or [s]kip? [b/p/d/s, default b]: "; DEF="b"
-    else
-        PROMPT="Ghidra — [p]ath to an existing install, [d]ownload the official zip (~400MB, needs JDK 21+ to run), or [s]kip? [p/d/s, default p]: "; DEF="p"
+find_jdk_ge() {  # major — echo a JAVA_HOME whose java major >= $1, searching common locations
+    local want="$1" h major cands=""
+    cands="$JAVA_HOME"
+    command -v java >/dev/null 2>&1 && cands="$cands
+$(cd "$(dirname "$(command -v java)")/.." 2>/dev/null && pwd)"
+    if command -v brew >/dev/null 2>&1; then
+        cands="$cands
+$(brew --prefix openjdk@$want 2>/dev/null)/libexec/openjdk.jdk/Contents/Home
+$(brew --prefix openjdk@$want 2>/dev/null)
+$(brew --prefix openjdk 2>/dev/null)/libexec/openjdk.jdk/Contents/Home
+$(brew --prefix openjdk 2>/dev/null)"
     fi
-    case "$(prompt_user "$PROMPT" "$DEF")" in
-        b|B|brew) if [ "$HAS_BREW" -eq 1 ]; then ghidra_brew || true; else warn "Homebrew not found."; fi ;;
-        d|D|download)
-            if [ "$IS_MAC" -eq 1 ]; then
-                warn "The official Ghidra zip has no prebuilt macOS decompiler — you'd have to build it after the ~400MB download."
-                if [ "$HAS_BREW" -eq 1 ]; then
-                    case "$(prompt_user "  Use 'brew install ghidra' instead (includes the decompiler)? [Y/n]: " "Y")" in
-                        n|N|no|NO) : ;;
-                        *) ghidra_brew || true ;;
-                    esac
-                fi
-            fi
-            if [ -z "$GHIDRA_PATH" ]; then
-                if "$PY" "$MGR" download-ghidra --dir "$TARGET_DIR/ghidra"; then
-                    GHIDRA_PATH="$(sed -n 's/^GHIDRA_INSTALL_DIR=//p' "$TARGET_DIR/.mcp-tools/ghidra.conf" 2>/dev/null)"
-                else warn "Ghidra download failed — set a path later: $TARGET_DIR/install.sh --ghidra <dir>"; fi
-            fi ;;
-        s|S|skip) info "Skipped native/Ghidra." ;;
-        *) GHIDRA_PATH="$(prompt_user "Path to your Ghidra install dir: " "")"
-           [ -n "$GHIDRA_PATH" ] || info "No path given — skipped native/Ghidra." ;;
+    [ -x /usr/libexec/java_home ] && cands="$cands
+$(/usr/libexec/java_home -v "$want" 2>/dev/null)"
+    for h in /usr/lib/jvm/*; do cands="$cands
+$h"; done
+    printf '%s\n' "$cands" | while IFS= read -r h; do
+        [ -n "$h" ] && [ -x "$h/bin/java" ] || continue
+        major="$("$h/bin/java" -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -1)"
+        [ -n "$major" ] && [ "$major" -ge "$want" ] 2>/dev/null && { echo "$h"; break; }
+    done
+}
+pkg_hint() {  # tool -> an install command for this platform, or empty
+    local t="$1" b=""
+    command -v brew >/dev/null 2>&1 && b=brew
+    command -v apt-get >/dev/null 2>&1 && b=apt
+    command -v dnf >/dev/null 2>&1 && b=dnf
+    command -v pacman >/dev/null 2>&1 && b=pacman
+    case "$t:$b" in
+        jdk25:brew)   echo "brew install openjdk@25" ;;
+        jdk25:apt)    echo "sudo apt-get update && sudo apt-get install -y openjdk-25-jdk" ;;
+        jdk25:dnf)    echo "sudo dnf install -y java-25-openjdk-devel" ;;
+        jdk25:pacman) echo "sudo pacman -S --needed --noconfirm jdk-openjdk" ;;
+        maven:brew)   echo "brew install maven" ;;
+        maven:apt)    echo "sudo apt-get update && sudo apt-get install -y maven" ;;
+        maven:dnf)    echo "sudo dnf install -y maven" ;;
+        maven:pacman) echo "sudo pacman -S --needed --noconfirm maven" ;;
+        py310:brew)   echo "brew install python@3.12" ;;
+        py310:apt)    echo "sudo apt-get update && sudo apt-get install -y python3 python3-venv" ;;
+        py310:dnf)    echo "sudo dnf install -y python3" ;;
+        py310:pacman) echo "sudo pacman -S --needed --noconfirm python" ;;
+        *) echo "" ;;
     esac
+}
+offer_install() {  # label  install_cmd  -> 0 if it ran OK, 1 if skipped/failed
+    local label="$1" cmd="$2"
+    if [ -z "$cmd" ]; then warn "$label is missing and no auto-install is known for this platform — install it, then re-run."; return 1; fi
+    if [ "$ARG_YES" -eq 1 ]; then warn "$label missing. Install it, then re-run:  $cmd"; return 1; fi
+    case "$(prompt_user "$label missing — install it now with '$cmd'? [Y/n] (n = do it yourself): " "Y")" in
+        n|N|no|NO) info "Install it yourself, then re-run $TARGET_DIR/install.sh:  $cmd"; return 1 ;;
+        *) info "Running: $cmd"; if eval "$cmd"; then ok "$label installed."; return 0; else warn "Install failed — run it manually:  $cmd"; return 1; fi ;;
+    esac
+}
+write_ghidra_wrapper() {  # jdk_home  jar  ghidra_home
+    cat > "$GMC_WRAP" <<EOF
+#!/usr/bin/env bash
+# Auto-start the headless Ghidra MCP server (no GUI), then exec the MCP bridge on stdio.
+GH="$3"; JAR="$2"; JAVA="$1/bin/java"; PORT="$GHIDRA_MCP_PORT"
+VENV="$GMC_VENV"; LOG="$MCP_TOOLS/ghidra-headless.log"
+URL="http://127.0.0.1:\$PORT"; export GHIDRA_MCP_URL="\$URL"
+start_server() {
+    local CP="\$JAR" d j
+    for d in Framework Features Processors; do for j in "\$GH"/Ghidra/\$d/*/lib/*.jar; do [ -f "\$j" ] && CP="\$CP:\$j"; done; done
+    nohup "\$JAVA" -Xmx4g -XX:+UseG1GC -Dghidra.home="\$GH" -Dapplication.name=GhidraMCP \\
+        -cp "\$CP" com.xebyte.headless.GhidraMCPHeadlessServer --port "\$PORT" --bind 127.0.0.1 >"\$LOG" 2>&1 &
+}
+if command -v curl >/dev/null 2>&1; then
+    if ! curl -sf "\$URL/check_connection" >/dev/null 2>&1; then
+        start_server; i=0; while [ \$i -lt 90 ]; do curl -sf "\$URL/check_connection" >/dev/null 2>&1 && break; sleep 1; i=\$((i+1)); done
+    fi
 else
-    info "Skipped native/Ghidra (non-interactive). Later: $TARGET_DIR/install.sh --ghidra <dir>"
+    pgrep -f com.xebyte.headless.GhidraMCPHeadlessServer >/dev/null 2>&1 || { start_server; sleep 60; }
+fi
+exec "\$VENV/bin/bridge-mcp-ghidra" --transport stdio
+EOF
+    chmod +x "$GMC_WRAP"
+}
+register_ghidra_mcp() {  # register the launcher as the ghidra-mcp MCP server (user scope)
+    local done=0
+    if command -v claude >/dev/null 2>&1; then
+        claude mcp remove -s user ghidra-mcp >/dev/null 2>&1 || true
+        if claude mcp add -s user ghidra-mcp -- "$GMC_WRAP" >/dev/null 2>&1; then ok "Registered ghidra-mcp (Claude, user scope)"; done=1; else warn "Claude registration failed — add manually: claude mcp add -s user ghidra-mcp -- $GMC_WRAP"; fi
+    fi
+    if command -v opencode >/dev/null 2>&1; then
+        opencode mcp remove ghidra-mcp >/dev/null 2>&1 || true
+        if opencode mcp add --global ghidra-mcp -- "$GMC_WRAP" >/dev/null 2>&1; then ok "Registered ghidra-mcp (OpenCode, user scope)"; done=1; else warn "OpenCode registration failed — add manually: opencode mcp add --global ghidra-mcp -- $GMC_WRAP"; fi
+    fi
+    [ "$done" -eq 1 ] || warn "No agent CLI found to register ghidra-mcp (install claude or opencode, then re-run)."
+}
+
+# 1) Resolve the Ghidra install (generic: --ghidra / $GHIDRA_INSTALL_DIR / detect).
+GHIDRA_PATH="$ARG_GHIDRA"
+[ -z "$GHIDRA_PATH" ] && GHIDRA_PATH="$(ghidra_detect)"
+if [ -z "$GHIDRA_PATH" ]; then
+    warn "No Ghidra $GHIDRA_MCP_GHIDRA_VER install found. Install Ghidra $GHIDRA_MCP_GHIDRA_VER, then re-run: $TARGET_DIR/install.sh --ghidra <dir>"
+else
+    GHIDRA_PATH="$("$PY" -c 'import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$GHIDRA_PATH")"
+    norm="$(ghidra_root_of "$GHIDRA_PATH")"; [ -n "$norm" ] && GHIDRA_PATH="$norm"   # collapse a bin/near path to the install root
+    rc=0; "$PY" "$MGR" set-ghidra "$GHIDRA_PATH" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) ok "Ghidra: $GHIDRA_PATH (native decompiler present)" ;;
+        3) warn "Ghidra at $GHIDRA_PATH has no native decompiler for this platform — disassembly works; decompilation won't until that's fixed (rebuild its natives, or use a Ghidra distribution that ships one)." ;;
+        *) warn "Ghidra path not usable: $GHIDRA_PATH"; GHIDRA_PATH="" ;;
+    esac
+    GV="$(sed -n 's/^application.version=//p' "$GHIDRA_PATH/Ghidra/application.properties" 2>/dev/null | head -1)"
+    [ -n "$GV" ] && [ "$GV" != "$GHIDRA_MCP_GHIDRA_VER" ] && warn "Ghidra $GV detected, but ghidra-mcp $GHIDRA_MCP_REF is built for $GHIDRA_MCP_GHIDRA_VER — a version mismatch may fail to load. Use Ghidra $GHIDRA_MCP_GHIDRA_VER or override ANDRE_GHIDRA_MCP_REF."
 fi
 
+# 2) Build + install the headless MCP (skip with a fix if a build prerequisite is absent).
 if [ -n "$GHIDRA_PATH" ]; then
-    rc=0; ghidra_check "$GHIDRA_PATH" || rc=$?
-    case "$rc" in
-        0) ok "Ghidra decompiler present for this platform ($GHIDRA_PATH)."; GHIDRA_READY=1 ;;
-        3) ghidra_no_decompiler "$GHIDRA_PATH"; GHIDRA_READY=1 ;;
-        *) warn "Ghidra path not found: $GHIDRA_PATH — skipped native setup."; info "Later: $TARGET_DIR/install.sh --ghidra <dir>" ;;
-    esac
-fi
-if [ "$GHIDRA_READY" -eq 1 ]; then
-    "$PY" "$MGR" install ghidra-mcp --global || warn "ghidra-mcp bridge install reported an error."
-    warn "The bridge needs a RUNNING Ghidra with the ghidra-mcp plugin in <ghidra>/Ghidra/Extensions/ (doctor reports it)."
+    # Build prerequisites — offer to install each missing one (or let the user do it).
+    JDK="$(find_jdk_ge 25)"
+    [ -z "$JDK" ] && { offer_install "JDK 25" "$(pkg_hint jdk25)" && JDK="$(find_jdk_ge 25)"; }
+    MVN="$(command -v mvn 2>/dev/null || true)"
+    [ -z "$MVN" ] && { offer_install "Maven" "$(pkg_hint maven)" && MVN="$(command -v mvn 2>/dev/null || true)"; }
+    PYB="$(find_py310)"
+    [ -z "$PYB" ] && { offer_install "Python 3.10+" "$(pkg_hint py310)" && PYB="$(find_py310)"; }
+    if [ -z "$JDK" ]; then warn "Still no JDK 25 — skipping ghidra-mcp build (install it, then re-run)."
+    elif [ -z "$MVN" ]; then warn "Still no Maven — skipping ghidra-mcp build (install it, then re-run)."
+    elif [ -z "$PYB" ]; then warn "Still no Python 3.10+ — skipping ghidra-mcp build (install it, then re-run)."
+    else
+        info "Building ghidra-mcp headless server ($GHIDRA_MCP_REF) — one-time clone + compile, this can take a few minutes..."
+        rm -rf "$GMC_DIR"; mkdir -p "$MCP_TOOLS"
+        if git clone --depth 1 --branch "$GHIDRA_MCP_REF" "$GHIDRA_MCP_REPO" "$GMC_DIR" >/dev/null 2>&1; then
+            ( cd "$GMC_DIR" && "$PYB" -m tools.setup install-ghidra-deps --ghidra-path "$GHIDRA_PATH" ) >/dev/null 2>&1 \
+                && ok "Staged Ghidra $GHIDRA_MCP_GHIDRA_VER jars for the build." || warn "install-ghidra-deps reported an error."
+            JAR=""
+            if ( cd "$GMC_DIR" && JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH" "$MVN" -q clean package -P headless -DskipTests ) >/dev/null 2>&1; then
+                JAR="$(ls "$GMC_DIR"/target/GhidraMCP-*.jar 2>/dev/null | head -1)"
+                [ -n "$JAR" ] && ok "Built headless jar: $(basename "$JAR")" || warn "Build finished but no jar was produced."
+            else
+                warn "Maven build failed — re-run to see output: cd $GMC_DIR && JAVA_HOME=$JDK mvn clean package -P headless"
+            fi
+            if [ -n "$JAR" ]; then
+                rm -rf "$(dirname "$GMC_VENV")"
+                if "$PYB" -m venv "$GMC_VENV" && "$GMC_VENV/bin/pip" install -q -U pip >/dev/null 2>&1 \
+                   && "$GMC_VENV/bin/pip" install -q "$GMC_DIR" >/dev/null 2>&1; then
+                    ok "Installed MCP bridge (bridge-mcp-ghidra)."
+                    write_ghidra_wrapper "$JDK" "$JAR" "$GHIDRA_PATH"; ok "Wrote launcher: $GMC_WRAP"
+                    register_ghidra_mcp
+                else warn "MCP bridge install failed (pip). See: $GMC_VENV"; fi
+            fi
+        else warn "Clone of $GHIDRA_MCP_REPO@$GHIDRA_MCP_REF failed."; fi
+    fi
 fi
 
 # Step 5: llm-re-wiki KB (interactive) + ensure its MCP dep (needs py3.10+) ---
@@ -287,7 +392,7 @@ GLYPH = {"ok": "  [✓] ", "backend_unverified": "  [~] ", "needs_backend": "  [
 LABEL = {"jadx_headless": "jadx-headless (Java/Smali)", "ghidra_mcp": "ghidra-mcp (native)",
          "llm_re_wiki": "llm-re-wiki KB (optional)", "toolchain": "APK toolchain"}
 r = d.get("readiness", {})
-order = ["toolchain", "jadx_headless", "ghidra_mcp", "llm_re_wiki"]
+order = ["toolchain", "jadx_headless", "llm_re_wiki"]  # ghidra-mcp reported separately (headless, built here)
 for cap in order:
     v = r.get(cap);  rest = {k: r[k] for k in r if k not in order}
     if not v: continue
@@ -302,10 +407,14 @@ for cap in order:
     print(GLYPH.get(st, "  [!] ") + msg)
     if v.get("fix") and st not in ("ok", "backend_unverified"):
         print("        fix: " + v["fix"])
-pw = d.get("ghidra_mcp", {}).get("path_warning")
-if pw: print("  [!] " + pw)
 '
-info "'connected' in your agent means a server attached, not that it can do work — see ghidra-mcp above."
+# ghidra-mcp is built+registered here (headless), so report it from the artifacts, not doctor.
+if [ -f "$GMC_VENV/bin/bridge-mcp-ghidra" ] && ls "$GMC_DIR"/target/GhidraMCP-*.jar >/dev/null 2>&1; then
+    ok "ghidra-mcp (native, headless): server jar + bridge installed — restart your agent to attach"
+    info "The launcher auto-starts the headless Ghidra server (no GUI, no plugin) on first use: $GMC_WRAP"
+else
+    info "ghidra-mcp (native, headless): not installed — see the Ghidra step above for the missing prerequisite"
+fi
 info "Full details: python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor"
 
 # Step 7: Done ----------------------------------------------------------------

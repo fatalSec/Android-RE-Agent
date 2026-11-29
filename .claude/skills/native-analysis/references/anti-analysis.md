@@ -2,6 +2,8 @@
 
 Loaded on demand from `native-analysis`. Assumes the SKILL.md triage, the Ghidra-bridge prerequisite, and KB-grounding rules. Ghidra (`ghidra-mcp`) gives disassembly / decompilation / xrefs; the **resolution** steps below need tools Ghidra does not provide. The `llm-re-wiki` KB is **optional** — when its `kb_*` tools aren't registered, skip every KB step here and rely on direct analysis. Write any files only into the target workspace beside the APK (`<apk-dir>/<apk-name>_analysis/`, see `AGENTS.md`), never into the agent home.
 
+**KB first (when the KB is registered).** Before resolving syscalls, decryptors, or obfuscation by hand, invoke the `knowledge-base` skill for the technique/architecture — `kb_search("arm64 syscall table")`, `kb_search("svc 0 arm64")`, `kb_search("string decryption <packer>")`, `kb_search("control flow flattening <protector>")`, `kb_search("<vendor>", topic="protectors")`. The KB often holds the full syscall table, known SVC stubs, documented decryptor shapes, and protector-specific CFF/MBA patterns — use them to drive the analysis instead of rediscovering them. (KB not registered → proceed with the Ghidra-driven steps below.)
+
 **External tooling (not `ghidra-mcp`) — `→ Decision point: optional_tool_install`.** Emulation and MBA/SMT solving run via Bash on bytes/addresses/registers you extract from Ghidra:
 - **Unicorn Engine** (`pip install unicorn`) — concrete CPU emulation of a block/function (opaque predicates, CFF, indirect branches, string decryptors).
 - **z3** (`pip install z3-solver`) — SMT: prove equivalence / simplify MBA.

@@ -78,6 +78,26 @@ if [ -f "$MGR" ]; then
     ok "jadx-headless / ghidra-mcp unregistered from Claude Code & OpenCode"
 else
     warn "manage_mcp.py not found under $HOME_DIR — skipping config unregister."
+    # Fallback: unregister ghidra-mcp directly via the agent CLIs.
+    command -v claude   >/dev/null 2>&1 && claude mcp remove -s user ghidra-mcp >/dev/null 2>&1 || true
+    command -v opencode >/dev/null 2>&1 && opencode mcp remove ghidra-mcp >/dev/null 2>&1 || true
+fi
+
+# 1b. Stop the headless Ghidra MCP server, and on purge remove its built artifacts ---
+printf "\n%b==> ghidra-mcp headless server%b\n" "$BOLD" "$RESET"
+if command -v pkill >/dev/null 2>&1 && pkill -f com.xebyte.headless.GhidraMCPHeadlessServer 2>/dev/null; then
+    ok "Stopped the running headless Ghidra server."
+else
+    info "No headless Ghidra server running."
+fi
+if [ "$ARG_PURGE" -eq 1 ]; then
+    for p in "$HOME_DIR/.mcp-tools/ghidra-mcp" "$HOME_DIR/.mcp-tools/ghidra-mcp-bridge" \
+             "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" "$HOME_DIR/.mcp-tools/ghidra-headless.log"; do
+        [ -e "$p" ] && rm -rf "$p" && info "removed $(basename "$p")"
+    done
+    ok "Removed built ghidra-mcp artifacts (clone, jar, bridge venv, launcher)."
+else
+    info "Kept built ghidra-mcp artifacts under $HOME_DIR/.mcp-tools (use --purge or option 2 to remove)."
 fi
 
 # 2. llm-re-wiki knowledge base (optional, separate) -------------------------

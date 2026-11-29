@@ -2,7 +2,7 @@
 
 Loaded on demand from `java-analysis`. Assumes the SKILL.md tool table, triage sequence, and KB-grounding rules. Tools named here (`search_classes_by_keyword`, `get_method_body`, `get_xrefs_to_method`, `get_smali_of_class`, …) are defined there. All `code`-scope searches should pass a `package` filter on large APKs. The `llm-re-wiki` KB is **optional** — when its `kb_*` tools aren't registered, skip every KB step here and rely on direct analysis. Write any files only into the target workspace beside the APK (`<apk-dir>/<apk-name>_analysis/`, see `AGENTS.md`), never into the agent home.
 
-**Order of attack:** identify the obfuscator/packer first (it tells you what to expect). Fingerprint with **APKiD** (below), corroborate with `get_app_info` + `list_classes` for the package shape, then `kb_search` the vendor/product it reports (`kb_search("DexGuard", topic="protectors")`, `kb_search("Jiagu", topic="protectors")`, `kb_search("Obfuscator-LLVM")`) and read the `wiki/protectors/` profile. A named protector's profile lists its exact string-encryption scheme, CFF shape, and known decryptor signatures — far cheaper than rediscovering them.
+**Order of attack — KB first.** Identify the obfuscator/packer before you dig (it tells you what to expect). When the KB is registered, **query it before and alongside APKiD**, not after: `kb_search` the suspected technique/product (`kb_search("DexGuard", topic="protectors")`, `kb_search("Jiagu", topic="protectors")`, `kb_search("Obfuscator-LLVM")`, `kb_search("XOR string decryptor")`) and read the `wiki/protectors/` profile — it lists the exact string-encryption scheme, CFF shape, and known decryptor signatures, so you search for *those* rather than rediscovering them. Fingerprint with **APKiD** (below) and corroborate with `get_app_info` + `list_classes`, then feed whatever APKiD reports back into the KB. (KB not registered → go straight to APKiD + the manual indicators.)
 
 ### APKiD fingerprinting (run this first)
 APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and classifies the compiler, packer, obfuscator, and anti-analysis traits — the fastest way to learn what you're up against.
@@ -21,7 +21,7 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
 - **Availability (`→ Decision point: optional_tool_install`):** APKiD is a separate tool, not the jadx MCP. Check `PATH` first; if `apkid` isn't there, resolve per the Decision policy — **install** (`pip install apkid`, which pulls a DEX-enabled `yara-python`), **path** to an existing install (venv/pipx not on `PATH`), or **skip**. On skip, proceed with the manual indicators below.
 - **Interpret honestly:** APKiD is static YARA signatures — it has **false negatives** on novel or custom protectors, and a clean result does **not** mean "no protection" (per Principle 4). Treat every hit as a lead to confirm in the code, feed the detected name to the KB (`kb_search`), and record it in the case notes (`Target → Protector`).
 
-**Honest static limits:** encrypted classes and MBA often cannot be fully resolved from the DEX alone. Say so, extract what you can statically, and name the dynamic follow-up (Frida dump, `native-analysis`) instead of guessing.
+**Honest static limits:** encrypted classes and MBA often cannot be fully resolved from the DEX alone. Say so, extract what you can statically, hand native-offloaded logic to `native-analysis` (still static), and for anything that only materializes at runtime, **propose** the dynamic follow-up for the user to run (e.g. a runtime DEX dump) — this agent is static-only and does not execute it (`AGENTS.md` → Scope). Never guess the unresolved value.
 
 ---
 
@@ -39,7 +39,7 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
 
 **Analysis**
 - Trace where the decrypted `byte[]`/`ByteBuffer` comes from and which key/algorithm feeds it. If the decryption is in native code, hand off to `native-analysis`.
-- State plainly that the hidden classes are not in the static dump; recommend a runtime DEX dump (Frida `DexClassLoader` hook / memory carving) to recover them.
+- State plainly that the hidden classes are not in the static dump, and **propose** a runtime DEX dump (e.g. a `DexClassLoader` hook or memory carving) as a step for the user to run — the agent is static-only and does not perform it (`AGENTS.md` → Scope).
 
 **KB cross-check:** `kb_search("<packer name>")`, `kb_search("DEX unpacking")`, `kb_search("InMemoryDexClassLoader")`.
 

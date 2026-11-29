@@ -30,6 +30,30 @@ mode: balanced
 
 decisions:
 
+  # ---- Reasoning self-check (governs the agent's OWN judgement) ------------
+  # These two are not pre-marked forks in the skills — they fire on the agent's
+  # own reasoning, before it acts on a self-made call. self_check is the catch-all
+  # for the decision nobody listed (e.g. the silent workspace reuse this whole
+  # policy was built to stop); no_fabrication keeps RE facts honest.
+  self_check:
+    handling: ask
+    locked: false
+    summary: About to act on a consequential decision the user never sanctioned and
+             no point below covers.
+    trip_if_any: [irreversible_or_costly, unverified_assumption, unspecified_by_user]
+    note: Before such a self-made call, state it and the alternatives in one line, then
+          ask. Never use it to downgrade a locked decision.
+
+  no_fabrication:
+    handling: ask
+    locked: true
+    summary: Never present an address, symbol/FQN, opcode, byte, or decoded value you
+             did not read from a tool result.
+    note: Report tool-observed facts verbatim; mark anything inferred [I]/[U]; if you
+          cannot read it, say so — never guess. An unconfirmed high-impact conclusion
+          ("no root detection", "the key is X", "bypassable via Y") is flagged
+          unverified, not stated as fact.
+
   # ---- Workspace & scope ---------------------------------------------------
   prior_workspace_exists:
     handling: ask
@@ -50,6 +74,23 @@ decisions:
     options:
       - full      # triage + quick-wins + RASP + anti-analysis + native
       - targeted  # only the areas the user names
+
+  split_apk_merge:
+    handling: ask
+    default: ask
+    locked: false
+    summary: The input is a split APK set / app bundle (a directory of APKs, a base
+             APK with sibling config splits, or .apks/.xapk/.apkm/.aab) and the next
+             step would MERGE the splits into one APK.
+    note: Detect first (`apk_tools.py detect`). Merge WITHOUT asking only if the user's
+          prompt explicitly asked to merge; otherwise ask — merging changes what you
+          decode/rebuild, and a base APK alone often drops the config splits (e.g. the
+          native libs). Merging itself needs an external tool (APKEditor / bundletool);
+          propose the steps rather than improvising.
+    options:
+      - merge       # combine the splits into one APK (external tool; user-gated)
+      - base_only   # analyze just the base APK, noting the splits are excluded
+      - provide_set # user points at the complete split set
 
   investigation_fork:
     handling: ask
@@ -81,6 +122,27 @@ decisions:
       - path      # user points at an existing install
       - skip      # proceed without it, note what that blocks
 
+  # ---- Tooling discipline (locked: always ask) -----------------------------
+  adhoc_script:
+    handling: ask
+    default: ask
+    locked: true
+    summary: Writing and running a custom/ad-hoc script or harness to analyze the target
+             instead of the provisioned engines — e.g. a hand-written ELF/DEX parser, a
+             bespoke disassembler, a custom analyzeHeadless/Ghidra-scripting harness, a
+             home-grown unpacker.
+    note: The engines already do this — `ghidra-mcp` parses ELF exports/imports/sections/
+          entropy and `JNI_OnLoad`; `jadx-headless` parses the DEX. First make the ONE
+          bounded attempt to use the real engine (AGENTS.md Rule 8). If a standard CLI
+          helper is missing or limited (e.g. macOS lacks GNU `readelf`), that is
+          `optional_tool_install` (install `llvm`/`binutils` for `readelf`/`nm`) or a
+          blocker to report — NOT a cue to hand-roll one. Only with the user's explicit yes
+          do you author and run such a script. This does NOT gate the tooling a skill
+          explicitly prescribes (APKiD, `checksec`/`readelf`/`nm`/`strings`, `unzip`, the
+          documented Unicorn/z3 emulation on bytes you extracted from Ghidra) or a plain
+          one-off shell command — only self-authored analysis code that substitutes for, or
+          routes around, an engine.
+
   # ---- Target modification (locked: always ask) ----------------------------
   modify_target:
     handling: ask
@@ -108,8 +170,11 @@ decisions:
     handling: ask
     default: ask
     locked: true
-    summary: Running the app or instrumenting a real device/emulator — install &
-             launch, Frida attach/dump, any on-device step.
+    summary: Running, installing, or instrumenting the app (device/emulator, Frida
+             attach/dump, any on-device step).
+    note: OUT OF SCOPE — this agent is static-analysis only and has no dynamic tooling.
+          It never performs these; when a finding can only be resolved dynamically, it
+          says so and PROPOSES concrete steps for the user to run themselves.
 
   network_egress:
     handling: ask
