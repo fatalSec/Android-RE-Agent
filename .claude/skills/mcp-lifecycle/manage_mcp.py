@@ -843,12 +843,24 @@ def _wiki_venv_health(venv_py: Path) -> dict:
     return {"venv_python": str(venv_py), "python_version": ver, "mcp_importable": importable, "note": note}
 
 
+def _wiki_article_count() -> int:
+    """Count KB articles on disk — Markdown files under WIKI_ROOT, excluding the `.kb`
+    tooling dir. A registered KB with 0 articles is installed-but-unpopulated, which
+    makes every kb_search inert; -1 means the tree couldn't be read (unknown, not empty)."""
+    try:
+        return sum(1 for p in WIKI_ROOT.rglob("*.md")
+                   if ".kb" not in p.relative_to(WIKI_ROOT).parts)
+    except Exception:
+        return -1
+
+
 def _wiki_status_report() -> dict:
     register = WIKI_ROOT / ".kb" / "mcp" / "register.py"
     venv_py = WIKI_ROOT / ".kb" / "scripts" / ".venv" / "bin" / "python"
     installed = register.is_file()
     res = {"installed": installed, "root": str(WIKI_ROOT), "claude": False, "opencode": False}
     if installed:
+        res["article_count"] = _wiki_article_count()
         res.update(_wiki_venv_health(venv_py))
         py = str(venv_py) if venv_py.exists() else sys.executable
         for agent in ("claude", "opencode"):
@@ -871,7 +883,7 @@ def _wiki_status_report() -> dict:
 #                "attached/connected" is NOT "ready": the bridge server can be connected
 #                while its backend (a running Ghidra + the GhidraMCP plugin) is absent.
 # state is the single verdict doctor can give from on-disk/config facts:
-#   ok | not_installed | not_registered | needs_restart | needs_backend | degraded
+#   ok | not_installed | not_registered | needs_restart | needs_backend | degraded | empty
 # ---------------------------------------------------------------------------
 
 def _mcp_registered(reg: dict) -> bool:
@@ -935,6 +947,10 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
         k_state = "degraded"
         blk = f"KB registered but its server can't start (venv is Python {kb.get('python_version')}, needs 3.10+ with `mcp`)"
         fix = "re-run install.sh (rebuilds the KB venv on 3.10+); until then it shows 'failed' in the agent"
+    elif kb.get("article_count") == 0:
+        k_state = "empty"
+        blk = "KB is registered and its server starts, but holds 0 articles (unpopulated) — every kb_search returns nothing, so KB grounding is inert"
+        fix = "re-populate the llm-re-wiki checkout (git pull / re-run its installer) or point --kb-path at a populated dir, then restart; do NOT read an empty KB as 'target unprotected'"
     else:
         k_state, blk, fix = "ok", None, None
     out["llm_re_wiki"] = {

@@ -54,6 +54,27 @@ decisions:
           ("no root detection", "the key is X", "bypassable via Y") is flagged
           unverified, not stated as fact.
 
+  # kb_grounding fires on the agent's OWN flow, not a user choice (handling: auto —
+  # it never nags the user). It is the forcing function that stops KB-grounding from
+  # being a one-shot start-of-task step the analysis momentum then buries.
+  kb_grounding:
+    handling: auto
+    default: query
+    locked: false
+    summary: About to resolve something from your OWN training/recall — a syscall
+             number, what an opcode/constant/signature means, how a protector or
+             decryptor behaves, a "known" offset or bypass.
+    note: The trigger is YOU reaching into memorized RE knowledge, not a fixed list of
+          techniques. At that moment, query the KB too (knowledge-base skill) and
+          combine prior art with your own reasoning, then verify against the target —
+          don't answer from memory alone and treat the KB as optional. RE-FIRES every
+          time you'd otherwise rely on recall, including branches you only discover
+          mid-analysis; going KB-less at triage does NOT silence it. Skip for trivial,
+          KB-agnostic steps that draw on no prior art (reading the manifest, get_app_info,
+          an obvious hardcoded-secret grep). If kb_* tools are registered but kb_health
+          reports 0 articles, surface that ONCE as a provisioning gap, then proceed
+          KB-less. Announce a lookup only when it changes the plan or returns a hit.
+
   # ---- Workspace & scope ---------------------------------------------------
   prior_workspace_exists:
     handling: ask
