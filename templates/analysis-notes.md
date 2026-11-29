@@ -5,6 +5,9 @@ into the agent home), then APPEND as you confirm
 facts and RE-READ before reasoning/answering. Keep offsets/opcodes/FQNs VERBATIM.
 Provenance markers: [V: src] secondary · [I] inferred · [U] unverified · [VS: ver] version-specific
 · [X: …] contradicted · [AI Synthesis] model knowledge. Never write release keystore passwords here.
+Every finding is EVIDENCE-BACKED & manually reviewable (the tool+query that produced it, a verbatim
+excerpt, and jadx/Ghidra coordinates). The final human-facing report is generated from THIS file via
+templates/analysis-report.md.
 -->
 
 # Analysis notes — <app label / package>
@@ -30,9 +33,12 @@ Provenance markers: [V: src] secondary · [I] inferred · [U] unverified · [VS:
 - Entry points: Application=`…`, main Activity=`…`
 
 ## Findings
-<!-- one entry per confirmed finding; cite exact location + mechanism + confidence + KB cross-ref -->
+<!-- one entry per confirmed finding, EVIDENCE-BACKED & manually reviewable: exact location
+     (Class#method [classesN.dex] / lib.so @ 0x…), the tool+query that produced it, a verbatim
+     evidence id (→ Evidence log, or evidence/<id>.txt for big dumps), how to reach it in jadx/Ghidra,
+     confidence, KB cross-ref. The final report (templates/analysis-report.md) is generated from these. -->
 ### RASP
-- <technique> — `class#method` (or `lib.so @ 0x…`) → <detection vector> → <on-detection action>. Confidence: <high/med> [provenance] · KB: <article link or "no coverage">
+- <technique> — `Class#method` [classesN.dex] (or `lib/<abi>/x.so @ 0x…`) → <detection vector> → <on-detection action>. Evidence: <E-id> · Review: <jadx/Ghidra steps> · Confidence: <high/med> [provenance] · KB: <article link or "no coverage">
 
 ### Anti-analysis / obfuscation
 - <encrypted strings / reflection / MBA / opaque predicate / packed classes> — `location`, <algorithm/key/notes> [provenance]
@@ -50,6 +56,13 @@ Provenance markers: [V: src] secondary · [I] inferred · [U] unverified · [VS:
 <!-- record what was patched and how it was resigned — NEVER the password -->
 - Patches: <files/smali changed, why>
 - Resign: mode=<debug|release> · keystore=<path> · alias=<alias> · output=<signed.apk> · SHA-256=<hash> · verified=<yes/no>
+
+## Evidence log
+<!-- Reproducibility index: one line per evidence item so the report can cite it and a human can
+     re-run it. Short output inline in the finding; large raw dumps → <ws>/evidence/<id>.txt.
+     Keep the tool + exact args/query VERBATIM. -->
+- E1 — `jadx-headless get_method_smali(class=…, method=…)` → F<n> → evidence/E1.txt
+- E2 — `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")` → F<n> → inline
 
 ## Open questions / next steps
 - [ ] <e.g. dump decrypted DEX at runtime (Frida) — classes not present statically>

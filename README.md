@@ -61,12 +61,16 @@ Everything the agent produces for an APK goes **next to that APK**, never into t
 ~/APKs/app.apk
 ~/APKs/app_analysis/
 ├── notes.md     case notes (durable working memory, from templates/analysis-notes.md)
+├── report.md    final evidence-backed report (from templates/analysis-report.md)
+├── evidence/    verbatim tool-output dumps cited by findings (E<id>.txt)
 ├── apktool/     apktool d output
 ├── lib/         extracted native libraries
 ├── ghidra/      Ghidra project (if native analysis is done)
 └── out/         rebuilt/signed APKs
 ```
 `notes.md` records resolved names, findings with exact locations and offsets, decoded strings, signing decisions, and a **Decisions** log, so precise facts and your choices survive context summarization and later sessions. Secrets such as release keystore passwords are never written to it.
+
+**Every finding is evidence-backed and manually reviewable.** Each one records the exact tool + query that produced it and a verbatim output excerpt (large dumps saved under `evidence/` and cited by id), plus coordinates you can jump to yourself — `Class#method` in jadx-GUI, `lib/<abi>/x.so @ 0x…` (Go To) in Ghidra — with the APK's SHA-256 pinning the exact build. At the end of an engagement (or on request) the agent generates `report.md` from the notes via `templates/analysis-report.md`: an executive summary, per-finding evidence blocks, a "how to review these yourself" section, and the static-only limits listed as dynamic follow-up proposals.
 
 ## Human-in-the-loop policy
 Critical decisions — not individual tool calls — are governed by **`hitl-policy.yaml`** in the agent home: the single place that decides, per decision, whether the agent **asks** you or **auto**-resolves and announces its choice. It covers things like *a prior analysis folder exists* (reuse / fresh / compare), *scope of a broad request*, *divergent investigation paths*, *installing an optional tool*, and *modifying or resigning the target*. Edit the file to change a default, or set an override in plain words for one session (e.g. "fresh analysis, don't ask about reuse", "autonomous mode"). Safety-critical decisions are **locked** (modifying the target, signing, unclear authorization / bypassing protections, running on a device, network egress, deleting files) — they always ask, whatever the mode. Every decision taken is written to the target's **Decisions** log so later sessions resume with the same choices. A re-install keeps your edited policy and drops new defaults in `hitl-policy.yaml.default`.

@@ -44,6 +44,8 @@ All artifacts for a target live in **one folder next to the APK** — never in t
 ```
 <apk-dir>/<apk-name>_analysis/      e.g. ~/APKs/app.apk → ~/APKs/app_analysis/
 ├── notes.md        case notes (working memory, see below)
+├── report.md       final evidence-backed report (from templates/analysis-report.md)
+├── evidence/       verbatim tool-output dumps cited by findings (E<id>.txt)
 ├── apktool/        `apktool d` output (resources, smali) for inspection/patching
 ├── lib/            extracted native libraries (`lib/<abi>/*.so`)
 ├── ghidra/         Ghidra project for this target (if native analysis is done)
@@ -92,8 +94,16 @@ The session's conversation and task list are not durable: context gets summarize
 - **Where:** `notes.md` at the root of *that APK's* target workspace (`<apk-dir>/<apk-name>_analysis/notes.md`, see **Target workspace**), one per target. Start it from [`templates/analysis-notes.md`](templates/analysis-notes.md).
 - **When:** create it on the first real analysis of a target; **append** as you confirm facts; **re-read it before reasoning or answering** so you cross-reference what's already known instead of re-fetching.
 - **What goes in:** target metadata + APK SHA-256, resolved obfuscated→FQN mappings, findings by category with **exact locations and verbatim offsets/opcodes**, decoded strings/keys, signing decisions, and open questions / next steps. Keep provenance markers (`[I]`/`[U]`/`[V:]`/`[AI Synthesis]`) exactly as in the Knowledge base section.
+- **Evidence-backed:** every finding records the **tool + exact query** that produced it and a **verbatim evidence excerpt** (large dumps → `<ws>/evidence/<id>.txt`, cited by id), plus **manual-review coordinates** so the user can reach it themselves — jadx (`Class#method [classesN.dex]`) or Ghidra (`lib/<abi>/x.so @ 0x…`). This is what makes `no_fabrication` auditable and what the final report is built from.
 - **What stays out:** secrets you must not persist — never write a **release keystore password** (or its file contents) into notes; record only the signing *mode*, keystore path, alias, and output hash. Don't duplicate general KB knowledge (that lives in `llm-re-wiki`); notes are *this-target-specific* facts.
 - **Not the same as:** the UI task list (tracks the current operation's *steps*), `llm-re-wiki` (general cross-target knowledge), or the CLAUDE memory dir (facts about the user/project). If you want graph reasoning over notes, that's `graphify`, not a bespoke store.
+
+## Reporting — evidence-backed & reproducible
+Findings are a deliverable the user can audit, not assertions to take on trust. Two rules hold for every finding, in the notes and in the final report:
+- **Evidence-backed.** Record the **exact tool + query/args** that produced it and a **verbatim excerpt** of the output (offsets/opcodes/FQNs byte-for-byte; large dumps saved to `<ws>/evidence/<id>.txt` and cited by id). This is `no_fabrication` made auditable — never present an offset/FQN/opcode/decoded value you didn't read from a tool.
+- **Manually reviewable.** Give coordinates a human can jump to without you: Java/Smali as `Class#method [classesN.dex]` (open in jadx-GUI, Smali tab if the java decompile fails), native as `lib/<abi>/x.so @ 0x…` (Go To in Ghidra), resources as the path inside the APK. Pin the **APK SHA-256** so the coordinates map to the exact build.
+
+**The final report** is the human-facing deliverable, **generated from `notes.md`** via [`templates/analysis-report.md`](templates/analysis-report.md) and written to `<ws>/report.md`. Produce it at the end of an engagement or whenever the user asks; it embeds the evidence excerpts/logs and a "how to review these yourself in jadx/Ghidra" section. Static-only limits and anything unresolved go in its dynamic-follow-ups section as **proposals**, never as performed steps.
 
 ## Capabilities & Skill Routing
 - **MCP Management** (`mcp-lifecycle`): preflight (`doctor`), status, self-tests, and the low-level install/register ops that `install.sh` / `uninstall.sh` drive — for the engines (`jadx-headless`, `ghidra-mcp`) and the optional `llm-re-wiki` KB.
