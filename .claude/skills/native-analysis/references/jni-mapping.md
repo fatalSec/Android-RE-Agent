@@ -1,0 +1,107 @@
+# Java ↔ Native Mapping Playbook (JNI · RegisterNatives · JNA)
+
+Loaded on demand from `native-analysis`. Goal: produce an **evidence-backed binding map** —
+every Java endpoint `Class#method(sig)` ↔ its native implementation `lib.so @ 0x…`, tagged with
+the binding mechanism and a confidence. Assumes the SKILL.md triage, the Ghidra-bridge
+prerequisite (§3), and the KB/evidence/no-fabrication rules. The engines do all binary parsing;
+the **deterministic name/signature/offset transforms** are `jni_tools.py` (see below) — never
+hand-mangle a `Java_` name or eyeball an escape sequence.
+
+**KB first — `→ Decision point: kb_grounding`.** Before resolving JNIEnv table offsets, a
+`RegisterNatives` shape, or JNA patterns from your own recall, query the KB
+(`kb_search("RegisterNatives")`, `kb_search("JNI_OnLoad")`, `kb_search("JNIEnv function table offsets")`,
+`kb_search("JNA Native.register")`) and verify against the binary. KB empty/absent → proceed from the engines.
+
+## The deterministic helper — `jni_tools.py`
+Pure string/number transforms on data the engines already gave you (no binary parsing; outside the
+locked `adhoc_script` decision). Run via Bash, absolute path:
+```bash
+python3 .claude/skills/native-analysis/jni_tools.py demangle Java_com_example_Foo_f__ILjava_lang_String_2
+python3 .claude/skills/native-analysis/jni_tools.py mangle com.example.Foo nativeInit --sig '(I)V'
+python3 .claude/skills/native-analysis/jni_tools.py sig '(I[BLjava/lang/String;)Z'
+python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives    # -> arm64 0x6b8
+```
+- `demangle` — export symbol → `{class, method, arg_types?}`. The class/method split is deterministic
+  (bare `_` = separator, `_1`/`_2`/`_3`/`_0xxxx` = escapes), but the **signature isn't fully in the
+  symbol**: a short-form name carries no args, and no symbol carries the return type. **Cross-check:**
+  confirm the FQN exists in jadx (`resolve_class` / `get_class_summary`) and read the real signature
+  from the `native` declaration.
+- `mangle` — jadx endpoint → the **predicted** `Java_` symbol; then confirm it is a real export in Ghidra.
+- `sig` — JNI descriptor → readable arg/return types (and validates the descriptor).
+- `envslot` — JNIEnv slot ↔ byte offset, to recognize table calls in stripped code (see §B).
+
+## Step 0 — enumerate the Java endpoints (jadx side)
+List every method that must have a native counterpart, and the libraries involved:
+- `search_classes_by_keyword(search_in="code", ...)` for the `native` modifier → the `native` method
+  declarations (class, name, descriptor). Record each as a Java endpoint.
+- `System.loadLibrary("x")` / `System.load("…/libx.so")` → which `.so` to open in Ghidra (§3).
+- JNA markers: `com.sun.jna.Library`, `Native.load(`, `Native.register(` → treat as **JNA** (§C).
+Keep this endpoint list in the notes; it is one side of the map.
+
+## Step 1 — classify the binding (from the `.so` exports, via ghidra-mcp)
+Decompile/export-scan the library (listing/program groups) and branch — an app may use **several**:
+- `Java_*` exports present → **static JNI** → §A.
+- No `Java_*` but `JNI_OnLoad` exported → **dynamic `RegisterNatives`** → §B.
+- Plain C exports whose names match JNA interface methods (no `JNIEnv*`) → **JNA** → §C.
+
+---
+
+## §A Static JNI
+Exports follow `Java_<class>_<method>[__<argsig>]`. For each:
+1. `demangle` the export → candidate `Class#method` (+ arg types for overloads).
+2. Match it to a Step-0 endpoint; confirm the class exists in jadx (`resolve_class`).
+3. Decompile the export (`get_functions`, `fields="decompiled_code"`). Signature convention:
+   `(JNIEnv *env, jobject thiz | jclass clazz, <java args…>)` — the first two params are **not** Java args.
+4. Going the other way (endpoint with no obvious export): `mangle` the endpoint → predicted symbol →
+   search the exports for it (handles overload `__sig` suffixes and `_0xxxx`/`_1` escapes exactly).
+
+## §B Dynamic registration (`RegisterNatives`) — the core
+Hardened/obfuscated apps omit `Java_` symbols and bind at runtime inside `JNI_OnLoad`.
+1. Load the xref group (`load_tool_group("xref")`) — you need callers/call-graph (§3 of SKILL).
+2. Decompile the exported **`JNI_OnLoad`** (runs on `System.loadLibrary`). Walk its call graph
+   (`get_full_call_graph` / `get_xrefs_to`) to the `RegisterNatives` call — often several calls deep.
+3. **Recognize it even with stripped symbols:** `RegisterNatives` is a call through the `JNIEnv *`
+   table (the first arg, `x0`) at a **fixed slot offset**. `envslot` gives the canonical ones —
+   `RegisterNatives` = index 215 = **`[x0, #0x6b8]`** on arm64 (`0x35c` on arm32); `FindClass` `0x30`,
+   `GetMethodID` `0x108`. So an indirect `blr` through `env+0x6b8` **is** `RegisterNatives`, and the
+   `FindClass`/`GetMethodID` calls nearby set up the target class. (Confirm offsets via KB when unsure.)
+4. **Reconstruct the `JNINativeMethod[]` array** that the `methods` arg points at — read the bytes/data
+   at that address with the engine (the listing/datatype group; `search_tools("data")` for the exact
+   tool), do not hand-parse the `.so`. Layout per entry:
+   `{ const char *name; const char *signature; void *fnPtr; }` — **24 bytes** on arm64 (3×8),
+   12 on arm32; `count` is the 4th `RegisterNatives` arg.
+5. For each entry: resolve `name` and `signature` strings (run `signature` through `jni_tools.py sig`),
+   and follow `fnPtr` to the (unexported) implementation — `create_function` at that address if
+   auto-analysis missed it, then decompile. Map it to the Step-0 endpoint by name + descriptor.
+
+## §C JNA (Java Native Access)
+JNA binds Java interfaces straight to **plain C exports** — no `JNIEnv*`, no `Java_` prefix.
+- Java side: `interface X extends com.sun.jna.Library` with `Native.load("seccore", X.class)`, or
+  `Native.register(...)` on a class; the interface/`native` method names are the C symbol names.
+- Native side: find the exported C symbol of the same name in Ghidra and decompile it. Parameters map
+  by JNA type rules (Pointer/structs by `@FieldOrder`); there is no env/thiz prefix.
+
+---
+
+## Obfuscation & the static boundary (be honest, don't fabricate)
+`RegisterNatives` apps are often the hardest case. When:
+- the `name`/`signature` strings are **encrypted** (resolved only at runtime — e.g. `myStr()`-style
+  native string decryption), or
+- the `methods` array / `fnPtr` targets live in a **not-yet-decrypted `.text`** region (self-unpacking
+  loader), or `JNI_OnLoad` itself is a stub that tail-calls into decrypted code,
+
+then the mapping **cannot be completed statically**. Say so, mark the entries `[U]`, and **propose the
+dynamic step for the user to run** (this agent never executes it, see `AGENTS.md` → Scope): e.g. hook
+`RegisterNatives` (or dump its 4th/3rd args) at runtime, or dump the decrypted pages after the loader
+runs, then re-import into Ghidra. Never invent a `name`, `signature`, or `fnPtr` you did not read
+(`no_fabrication`).
+
+## Reporting — evidence-backed & reviewable
+Render the binding map as a findings table; per row (per method):
+**Java endpoint `Class#method(sig)` → binding `<static|RegisterNatives|JNA>` → native `lib.so @ 0x…`
+→ how resolved → confidence.** Each row carries its **evidence** (the tool + exact query — e.g.
+`ghidra-mcp get_functions(address=0x…, fields="decompiled_code")`, or the `jni_tools.py demangle …`
+line — plus a verbatim excerpt; big dumps → `<ws>/evidence/<id>.txt`) and **review coordinates** so
+the user can reach it: jadx `Class#method` and Ghidra **Go To `0x…`**. Record in `notes.md`; the final
+`report.md` is generated from it (`AGENTS.md` → Reporting). Unresolved/encrypted bindings go in the
+report's dynamic-follow-ups section as proposals.

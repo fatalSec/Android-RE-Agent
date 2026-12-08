@@ -1,6 +1,6 @@
 ---
 name: native-analysis
-description: Android native (.so) reverse engineering via Ghidra Headless MCP — triage/low-hanging fruit, JNI (static + dynamic RegisterNatives), JNA, anti-analysis (string decryption, SVC resolution, BRK, opaque predicates, CFF, indirect branches, MBA — with Unicorn emulation + z3/SiMBA/gooMBA), and native RASP (anti-root/debug/hook/Frida, .text integrity/anti-tamper).
+description: Android native (.so) reverse engineering via Ghidra Headless MCP — triage/low-hanging fruit, Java↔native mapping (static JNI, dynamic RegisterNatives, JNA), anti-analysis (string decryption, SVC resolution, BRK, opaque predicates, CFF, indirect branches, MBA — with Unicorn emulation + z3/SiMBA/gooMBA), and native RASP (anti-root/debug/hook/Frida, .text integrity/anti-tamper).
 ---
 
 # Skill: Android Native (`.so`) RE via Ghidra MCP (`native-analysis`)
@@ -37,7 +37,7 @@ If you create a Ghidra project for the target, put it in `<ws>/ghidra/`.
 ### 2. Triage (do this first — cheap CLI recon, before Ghidra)
 Fast static recon with standard binutils/LLVM CLI tools (run on the extracted `.so`; a missing tool is **`→ Decision point: optional_tool_install`** — install / path / skip per the Decision policy). This CLI pass is an **optional convenience, not a requirement** — Ghidra (§3) already parses exports, imports, sections, entropy, and `JNI_OnLoad`. On a host without GNU binutils (e.g. macOS, where native `nm`/`objdump` barely read ELF), either install real ELF tooling (`optional_tool_install`: `llvm`/`binutils` give `llvm-readelf`/`readelf`/`llvm-nm`) or just **skip straight to Ghidra**. Do **not** hand-write an ELF parser, a `strings`/section-dumper, or any custom triage script to route around missing tools — that is the locked **`→ Decision point: adhoc_script`** (ask the user first) and almost always a Rule 8 yak-shave; the engine already does it.
 - **Hardening posture (low-hanging fruit):** `checksec --file=<so>` (or `readelf -hld`) — NX, PIE, RELRO, stack canary; `readelf -dW` for `SONAME`/`NEEDED`/`RUNPATH`.
-- **Exports → which binding:** `nm -D --defined-only <so>` / `readelf --dyn-syms`. `Java_<pkg>_<class>_<m>` exports ⇒ **static JNI** (§4). None, but `JNI_OnLoad` present ⇒ **dynamic `RegisterNatives`** (§5). Plain C exports matching Java method names ⇒ **JNA** (§6).
+- **Exports → which binding:** `nm -D --defined-only <so>` / `readelf --dyn-syms`. `Java_<pkg>_<class>_<m>` exports ⇒ **static JNI**. None, but `JNI_OnLoad` present ⇒ **dynamic `RegisterNatives`**. Plain C exports matching Java method names ⇒ **JNA**. All three are resolved in §4 / `references/jni-mapping.md`.
 - **Imports → RASP hints:** imports of `ptrace`, `fork`, `prctl`, `dl_iterate_phdr`, `__system_property_get`, `pthread_create`, `dlopen` hint at anti-debug / integrity / watchdogs.
 - **String sweep:** `strings -a -n 6 <so>` for `/proc/self/maps`, `/proc/self/status`, `/system/bin/su`, `frida`, `TracerPid`, URLs, `AES`/key material, bundled `.so`/path names. **Thin or junk strings ⇒ string encryption** (anti-analysis §1) — a signal, not "nothing here".
 - **Packing/self-modification:** unusually high entropy, RWX segments (`readelf -l`), tiny `.text` + large blob ⇒ runtime unpacking → expect `mprotect`/`mmap` SVCs.
@@ -70,26 +70,27 @@ Your client already shows every **attached** ghidra-mcp tool with its schema, so
 
 Default groups already cover the spine: `import_file`/`run_analysis`/`get_metadata` (program), `find_functions`/`list_strings`/`search_strings` (listing), and decompile/disassemble via `get_functions` with `fields=decompiled_code` (function). Decompilation is `get_functions`, not a `decompile_*` tool — that was folded in.
 
-> **`RegisterNatives` (§5):** `load_tool_group("xref")`, decompile `JNI_OnLoad`, then `get_full_call_graph`/`get_xrefs_to` on the `RegisterNatives` site and each `fnPtr` — not a hand-written `bl`/`blr` scan.
+> **`RegisterNatives` (§4 · `references/jni-mapping.md`):** `load_tool_group("xref")`, decompile `JNI_OnLoad`, then `get_full_call_graph`/`get_xrefs_to` on the `RegisterNatives` site and each `fnPtr` — not a hand-written `bl`/`blr` scan.
 
-### 4. Static JNI analysis
-Exports follow `Java_<escaped_package>_<class>_<methodName>`. Filter exports for `Java_`, decompile — first two params are `JNIEnv *env` and `jobject thiz` (or `jclass clazz` for static), then the Java args.
+### 4. Map native methods to their Java declarations (JNI / RegisterNatives / JNA)
+Resolving which native code backs each Java `native` method is its own procedure — the full playbook (Java-endpoint enumeration, the `jni_tools.py` name/signature/offset helper, `JNINativeMethod[]` reconstruction, and the encrypted-name static boundary) is in **`references/jni-mapping.md`**. Classify the binding first, then read that file (an app may use more than one):
+- **Static JNI** — `Java_<class>_<method>[__argsig]` exports present. First two params are `JNIEnv *env` + `jobject thiz` (or `jclass clazz`), then the Java args.
+- **Dynamic `RegisterNatives`** — no `Java_` symbols but `JNI_OnLoad` is exported; the `{name, signature, fnPtr}` table is built at runtime, often via the `JNIEnv` table (`env+0x6b8` on arm64). Needs `load_tool_group("xref")`.
+- **JNA** — plain C exports bound to a `com.sun.jna.Library` interface (`Native.load`/`Native.register`), no `JNIEnv*`.
 
-### 5. Dynamic JNI registration (`RegisterNatives`)
-Hardened apps omit `Java_` symbols and bind at runtime in `JNI_OnLoad`:
-1. Decompile the exported `JNI_OnLoad` (called on `System.loadLibrary`).
-2. Trace `(*env)->RegisterNatives(env, targetClass, methods, count)`.
-3. Reconstruct the `JNINativeMethod` array — `{ const char *name; const char *signature; void *fnPtr; }` triples: Java method name, JNI signature, and the address of the unexported implementation.
-4. Jump to each `fnPtr` (e.g. `FUN_00102a40`) and decompile the real logic.
+Use the deterministic helper for name/signature/offset work — never hand-mangle a `Java_` name or eyeball an escape:
+```bash
+python3 .claude/skills/native-analysis/jni_tools.py demangle <Java_…symbol>     # symbol -> class/method(/args)
+python3 .claude/skills/native-analysis/jni_tools.py mangle <fqcn> <method> [--sig '(…)…']   # -> predicted export
+python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives     # JNIEnv slot -> byte offset
+```
 
-### 6. JNA (Java Native Access)
-JNA binds Java interfaces straight to plain C exports (no `Java_` prefix). Detect in Java (`com.sun.jna.Library`, `Native.load("seccore", …)`), then in Ghidra find the exported C symbol matching the Java method name and decompile it.
-
-### 7. Specialized playbooks (load on demand)
+### 5. Specialized playbooks (load on demand)
 Deep procedures live in `references/` — `Read` the relevant file when the task calls for it:
 
 | When the task is… | Read |
 | :--- | :--- |
+| Mapping `native` methods to their implementations — static `Java_` JNI, dynamic `RegisterNatives` (`JNINativeMethod[]`, JNIEnv offsets), or JNA; name-mangling/signatures via `jni_tools.py` | `references/jni-mapping.md` |
 | Quick wins / first pass — hardcoded secrets & keys in the binary, weak crypto, dangerous imports, hardening posture, leftover logging | `references/quick-wins.md` |
 | Anti-analysis / de-obfuscation — string decryption, inline **SVC** syscalls, **BRK**/SIGTRAP, opaque predicates, control-flow flattening, indirect branches, **MBA** (needs Unicorn emulation + z3/SiMBA/gooMBA) | `references/anti-analysis.md` |
 | Native **RASP** — anti-root, anti-debug, anti-hook (trampoline/inline-hook detection), anti-Frida, anti-tamper / `.text`-integrity (hooking changes `.text` → hash mismatch) | `references/rasp.md` |
