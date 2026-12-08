@@ -1,4 +1,4 @@
-# RASP Detection Playbook (Anti-Debug / Root / Emulation / Hook / Tamper / Attestation)
+# RASP Detection Playbook (Anti-Debug / Root / Emulation / Hook / Tamper / Attestation / Pinning / Screen-capture / Accessibility / Cloning)
 
 Loaded on demand from `java-analysis`. Assumes the SKILL.md tool table, triage sequence, and KB-grounding rules. `code`-scope searches should pass a `package` filter on large APKs; use `get_strings` only for `res/values/strings*.xml`. The `llm-re-wiki` KB is **optional** — when its `kb_*` tools aren't registered, skip every KB step here and rely on direct analysis. Write any files only into the target workspace beside the APK (`<apk-dir>/<apk-name>_analysis/`, see `AGENTS.md`), never into the agent home.
 
@@ -117,6 +117,80 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 
 ---
 
+## 7. SSL pinning / network MITM & proxy/VPN detection
+**What:** transport-integrity hardening — the app refuses to talk through a MITM proxy (your interception setup) and may detect proxies/VPNs outright. Highly relevant for authorized testing: this is what blocks traffic capture.
+
+**Literals / symbols**
+- **Pinning:** OkHttp `CertificatePinner` / `.add(` / `sha256/…`; `javax.net.ssl.X509TrustManager` + `checkServerTrusted`; `TrustManagerFactory`; `HttpsURLConnection.setSSLSocketFactory`; `okhttp3.CertificatePinner`; `network_security_config.xml` `<pin-set>`/`<pin>` (read via `get_android_manifest`/`get_resource_file`); Conscrypt; Volley/Retrofit custom `SSLContext`; Flutter (`ssl_pinning`), Cordova/Capacitor pinning plugins.
+- **User-CA distrust:** `<trust-anchors>` excluding `user` in NSC, or code rejecting user-store certs.
+- **Proxy / VPN:** `System.getProperty("http.proxyHost"/"http.proxyPort")`, `ProxyInfo`, `ConnectivityManager`/`NetworkCapabilities.TRANSPORT_VPN`, `NetworkInterface.getNetworkInterfaces()` scanning for `tun0`/`ppp0`/`tap`.
+
+**jadx queries:** code-search `CertificatePinner`, `checkServerTrusted`, `X509TrustManager`, `setSSLSocketFactory`, `TRANSPORT_VPN`, `http.proxyHost`, `tun0`; read `res/xml/network_security_config.xml` (`get_resource_file`) for `<pin-set>`/`<trust-anchors>`.
+
+**Analysis/report:** the pinned hosts + pin hashes, the trust-manager/pinner class, and proxy/VPN gates. For authorized testing, note the pinning point to neutralize (and that NSC pins vs code pins are bypassed differently). Native/Flutter pinning (BoringSSL in a `.so`) → `native-analysis`.
+
+**KB (use in step 0, before the sweep):** `kb_search("ssl pinning bypass")`, `kb_search("certificate pinning android")`, `kb_search("vpn detection android")`.
+
+---
+
+## 8. Screen-capture / overlay / tapjacking
+**What:** UI-integrity defenses — block screenshots and screen recording of sensitive screens, and refuse touches delivered through an overlay (tapjacking / accessibility-driven fraud).
+
+**Literals / symbols**
+- **Screenshot/record block:** `WindowManager.LayoutParams.FLAG_SECURE`, `getWindow().setFlags(FLAG_SECURE…)`, `setRecentsScreenshotEnabled(false)`; `MediaProjection`/`MediaProjectionManager` detection of active capture.
+- **Overlay / tapjacking:** `setFilterTouchesWhenObscured(true)`, `onFilterTouchEventForSecurity`, `MotionEvent.FLAG_WINDOW_IS_OBSCURED`/`FLAG_WINDOW_IS_PARTIALLY_OBSCURED`; detecting apps holding `SYSTEM_ALERT_WINDOW` (`Settings.canDrawOverlays`, scanning for overlay windows).
+
+**jadx queries:** code-search `FLAG_SECURE`, `setRecentsScreenshotEnabled`, `MediaProjection`, `setFilterTouchesWhenObscured`, `FLAG_WINDOW_IS_OBSCURED`, `canDrawOverlays`; `get_android_manifest` for `SYSTEM_ALERT_WINDOW` usage.
+
+**Analysis/report:** which screens set `FLAG_SECURE`, whether capture/overlay is actively detected, and the reaction. Note that absence of `FLAG_SECURE` on sensitive screens is itself a finding (quick-wins).
+
+**KB (use in step 0, before the sweep):** `kb_search("FLAG_SECURE")`, `kb_search("tapjacking android")`, `kb_search("screen capture detection")`.
+
+---
+
+## 9. Accessibility-service & input-method abuse detection
+**What:** banking/RASP apps detect hostile **accessibility services** (used for overlay-fraud and automation) and untrusted **IMEs/keyloggers**, and may refuse to run.
+
+**Literals / symbols**
+- Accessibility: `AccessibilityManager.getEnabledAccessibilityServiceList`, `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, `Settings.Secure.ACCESSIBILITY_ENABLED`, allow/deny lists of service IDs.
+- Input method: `Settings.Secure.DEFAULT_INPUT_METHOD`, `InputMethodManager.getEnabledInputMethodList` checked against a safe-keyboard allowlist.
+- Automation cues: `UiAutomation`, `AccessibilityNodeInfo` abuse, injected-event detection (`MotionEvent`/`KeyEvent` source flags).
+
+**jadx queries:** code-search `ENABLED_ACCESSIBILITY_SERVICES`, `getEnabledAccessibilityServiceList`, `DEFAULT_INPUT_METHOD`, `getEnabledInputMethodList`, `UiAutomation`.
+
+**Analysis/report:** which services/IMEs are checked (allowlist vs denylist), and the reaction. **KB (use in step 0, before the sweep):** `kb_search("accessibility service detection")`, `kb_search("keylogger ime detection android")`.
+
+---
+
+## 10. App cloning / multi-user / work-profile detection
+**What:** detect the app running as a **clone** (dual-app spaces, parallel-space, VirtualApp/`Parallel Space`/`Island`), under a secondary user, or in a work profile — a common fraud vector.
+
+**Literals / symbols**
+- Data-dir / path identity: `getApplicationInfo().dataDir` / `getFilesDir()` not matching `/data/user/0/<pkg>` or `/data/data/<pkg>`; a `userId`/`uid` outside the primary user (`Process.myUserHandle`, `UserManager`).
+- Virtual-space artifacts: known container packages/paths (VirtualApp, `com.lbe.parallel`, `com.lody.virtual`), duplicated `/proc/self/maps` entries for two copies of the app, mismatched `packageName` vs `sourceDir` path.
+- Work profile: `DevicePolicyManager`, `UserManager.isManagedProfile`-style checks.
+
+**jadx queries:** code-search `dataDir`, `/data/user/`, `myUserHandle`, `UserManager`, `com.lody.virtual`, `com.lbe.parallel`, `isManagedProfile`; `get_xrefs_to_method` on the identity aggregator.
+
+**Analysis/report:** the identity signal checked and the reaction. **KB (use in step 0, before the sweep):** `kb_search("app cloning detection")`, `kb_search("virtualapp detection")`, `kb_search("dual app detection")`.
+
+---
+
+## 11. Other / niche (name if seen)
+- **Secure-lock requirement:** `KeyguardManager.isDeviceSecure`/`isKeyguardSecure` — app refuses without a screen lock.
+- **Developer options / ADB:** `Settings.Global.ADB_ENABLED`, `development_settings_enabled` (also under anti-root).
+- **Screen mirroring / external display:** `DisplayManager` enumerating non-built-in displays.
+- **Clipboard / screenshot-of-OTP** hygiene, **time/clock tampering** (`SystemClock.elapsedRealtime` vs wall clock), **mock location** (`Location.isFromMockProvider`).
+
+---
+
+## Triggers — when checks run (determine before patching)
+Java-layer checks fire at different lifecycle points; a single patch at one may miss others:
+- **`Application.attachBaseContext` / `Application.onCreate`** — earliest app code, before the first Activity (common for the central gate).
+- **Static initializers (`static { }`)** and SDK auto-init (`androidx.startup`, a `ContentProvider` running at install-boot).
+- **First/each Activity `onCreate`/`onResume`**, or lazily on a sensitive action (login, payment, key use).
+- **Watchdog**: `Thread`/`Handler`/`ScheduledExecutorService` re-running checks (see below).
+
 ## Reaction patterns (don't stop at the first gate)
 Detection and reaction are often decoupled — patching the obvious boolean may not be enough. Look for:
 - **Deferred / probabilistic** responses: the check flags a field now and the app degrades, corrupts data, or crashes **later / elsewhere** (not an immediate `System.exit`).
@@ -127,4 +201,4 @@ Detection and reaction are often decoupled — patching the obvious boolean may 
 ---
 
 ## Reporting (all RASP)
-Summarize as: **technique → class/method (or `.so`) → detection vector → on-detection action (immediate vs deferred/server-side, per Reaction patterns) → confidence**. Cover all categories present (anti-debug/root/emulation/hook **and** integrity/signature + attestation), and for integrity checks state which ones your resign would trip. Note whether each check is plain-text (found this pass) or inferred behind obfuscation (then cite `references/anti-analysis.md` and keep `[I]`/`[U]` markers), and before calling a check neutralized, enumerate every consumer of its verdict (xrefs) so you don't miss a redundant or watchdog sink. Cross-check each conclusion against the KB and cite the article when it agrees; record findings in the case notes.
+Summarize as: **technique → class/method (or `.so`) → detection vector → trigger (attachBaseContext / onCreate / static-init / lazy / watchdog) → on-detection action (immediate vs deferred/server-side, per Reaction patterns) → confidence**. Cover all categories present (anti-debug/root/emulation/hook, integrity/signature + attestation, **and** SSL pinning, screen-capture/overlay, accessibility/IME, app-cloning), and for integrity checks state which ones your resign would trip. Note whether each check is plain-text (found this pass) or inferred behind obfuscation (then cite `references/anti-analysis.md` and keep `[I]`/`[U]` markers), and before calling a check neutralized, enumerate every consumer of its verdict (xrefs) so you don't miss a redundant or watchdog sink. Cross-check each conclusion against the KB and cite the article when it agrees; record findings in the case notes.

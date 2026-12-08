@@ -5,13 +5,13 @@ Loaded on demand from `native-analysis`. Assumes the SKILL.md triage, the Ghidra
 **KB first (when the KB is registered).** Before resolving syscalls, decryptors, or obfuscation by hand, invoke the `knowledge-base` skill for the technique/architecture — `kb_search("arm64 syscall table")`, `kb_search("svc 0 arm64")`, `kb_search("string decryption <packer>")`, `kb_search("control flow flattening <protector>")`, `kb_search("<vendor>", topic="protectors")`. The KB often holds the full syscall table, known SVC stubs, documented decryptor shapes, and protector-specific CFF/MBA patterns — use them to drive the analysis instead of rediscovering them. (KB not registered → proceed with the Ghidra-driven steps below.)
 
 **External tooling (not `ghidra-mcp`) — `→ Decision point: optional_tool_install`.** Emulation and MBA/SMT solving run via Bash on bytes/addresses/registers you extract from Ghidra:
-- **Unicorn Engine** (`pip install unicorn`) — concrete CPU emulation of a block/function (opaque predicates, CFF, indirect branches, string decryptors).
+- **Unicorn Engine** (`pip install unicorn`) — concrete CPU emulation of a block/function (opaque predicates, CFF, indirect branches, string decryptors). **Driven by the `emu_tools.py` harness — see `references/emulation.md`; don't hand-write Unicorn Python.**
 - **z3** (`pip install z3-solver`) — SMT: prove equivalence / simplify MBA.
 - **SiMBA** (`DenuvoSoftwareSolutions/SiMBA`, from source) — fast linear-MBA simplifier.
 - **gooMBA / gooMBA++** — MBA simplifier (Hex-Rays/IDA plugin; use if you have IDA — for a Ghidra flow prefer z3/SiMBA).
 Resolve a missing one via the Decision policy (install / path / skip). A long emulation or build run is also **`→ Decision point: expensive_step`** (announce it). If one is unavailable, say what that blocks and fall back to static decompiler reasoning where you can.
 
-**Emulation method (shared by opaque predicates / CFF / indirect branches / string decryptors).** From Ghidra: the function/block byte range, its load address, and the entry register/memory state. Then: map the bytes in Unicorn at the real address, seed registers/stack, run from the start address, stop at the branch/`ret`/output write, and read the result (branch taken? computed target? decrypted buffer?). Emulate the *smallest* self-contained slice; stub syscalls/`bl` to externals. Honest limit: a block that reads global/heap state needs that state seeded or it won't emulate faithfully — say so rather than trust a bad run.
+**Emulation method (shared by opaque predicates / CFF / indirect branches / string decryptors) → full procedure in `references/emulation.md`.** The split: *you* decide the slice, its start/stop, the register/memory state to seed, and what the result means (judgment from Ghidra); the **`emu_tools.py`** harness does the mechanics (map at the real VMA, seed, stub `svc`/`bl`, run under caps, read back) from a JSON spec. Emulate the *smallest* self-contained slice. Honest limit: a slice that reads global/heap/TLS state you didn't seed won't emulate faithfully — the harness stops at the unmapped access and reports the address (seed it and re-run); if it can't be seeded statically, say so and propose the dynamic step. Never trust (or report) an emulated value you didn't verify against the binary.
 
 ---
 
@@ -20,14 +20,19 @@ Resolve a missing one via the Decision policy (install / path / skip). A long em
 
 **Find:** Ghidra — functions with tight loops over a byte/dword array doing `eor`/`add`/`sub` and writing to a stack buffer; xrefs from many call sites into one small routine (the decryptor); large `.rodata`/`.data` blobs of high entropy.
 
-**Recover:** read the decryptor in the decompiler if simple; otherwise **emulate it with Unicorn** (seed the ciphertext pointer + key, run, dump the output buffer). Enumerate call-site arguments (the ciphertext index/const) and batch-decode. Mark `[I]`/`[U]` if inferred.
+**Recover → full procedure in `references/string-recovery.md`** (every scheme — XOR/ARX/S-box/block/keystream/stack-string/encoding/packed — with its recovery route). In short: read the decryptor if byte-trivial (and **verify**); otherwise **emulate the real decryptor** (`references/emulation.md`) — seed ct pointer + key + len, dump the output buffer — never reimplement the cipher. Enumerate call-site args and batch-decode. Device/runtime-keyed strings are the static boundary → propose the dynamic step, don't guess. Mark `[I]`/`[U]` if inferred.
 
 **KB:** `kb_search("<protector> string encryption")`, `kb_search("stack string obfuscation arm64")`.
 
 ## 2. Direct syscalls (SVC) — identify & resolve
 Protectors issue inline **`SVC`** to bypass libc hooks (Frida on `openat`/`ptrace`). `svc #0` = `0xd4000001`.
 
-**Fetch the syscall table from the KB** (authoritative, per-arch): `kb_search("arm64 syscall table")` / `kb_read` the article, and `kb_search("<syscall name>")` for RASP usage. Keep this compact core as a fallback only:
+**Fetch the syscall table from the KB** (authoritative, per-arch): `kb_search("arm64 syscall table")` / `kb_read` the article, and `kb_search("<syscall name>")` for RASP usage. **Map a resolved number deterministically — never from memory** — with the local resolver. It carries the **complete** arm64 (asm-generic) and arm32 (EABI) tables, generated from the kernel syscall tables, so it won't guess; an unknown number means reserved/unassigned or newer than its snapshot:
+```bash
+python3 .claude/skills/native-analysis/svc_tools.py nr arm64 0xac     # -> getpid
+python3 .claude/skills/native-analysis/svc_tools.py name arm64 mprotect
+```
+The RASP-relevant core, for at-a-glance *meaning* (the resolver above has the full table; this maps numbers to how they're abused):
 
 | arm64 nr | name | RASP use |
 | :-- | :-- | :-- |
