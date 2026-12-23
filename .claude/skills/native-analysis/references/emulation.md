@@ -70,5 +70,5 @@ dynamic step (dump that state at runtime). Never seed a *guessed* value to force
 `→ Decision point: kb_grounding` — before assuming a decryptor shape, a syscall's effect, or a
 predicate pattern from memory, check the KB (`kb_search`) and verify against the run. Report each
 emulated finding evidence-backed: the **spec + harness result** (store large ones under
-`<ws>/evidence/`), the Ghidra coordinates (`lib.so @ 0x…`) so the user can re-extract the bytes and
+`<ws>/evidence/`), the coordinates (`lib.so`, Ghidra and ELF/r2 address; say which one the spec's `code.addr` uses) so the user can re-extract the bytes and
 re-run, and the confidence. Unresolved (un-seedable) slices go in the report's dynamic-follow-ups as proposals.

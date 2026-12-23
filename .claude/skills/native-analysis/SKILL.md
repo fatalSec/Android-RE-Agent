@@ -46,13 +46,16 @@ Fast static recon with standard binutils/LLVM tools on the extracted `.so`; a mi
 - **Quick-wins pass:** before the deep playbooks, `Read references/quick-wins.md` and sweep for the cheap, high-value findings — hardcoded secrets/keys/URLs in the binary, weak/misused crypto, dangerous imports (`system`/`exec`/`dlopen`/`strcpy`), hardening gaps (RELRO/canary/NX/PIE), and leftover logging.
 - Record everything in the case notes.
 
+If triage is its own phase (not already covered by a Java one): **`→ Decision point: findings_checkpoint`** — recap the triage findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**.
+
 ### 3. Load into Ghidra via the `ghidra-mcp` bridge
 1. **Preflight — attached ≠ ready** (`mcp-lifecycle` Workflow 1; `AGENTS.md` → Readiness model). Two distinct layers; don't collapse them:
    - **Attached?** Are the `ghidra-mcp` tools in your registry? If not → *Failure handling*.
    - **Ready?** Attached only means the **bridge server** launched (OpenCode shows it "connected"); the bridge still needs its **backend**, a running Ghidra with the **GhidraMCP plugin** enabled. Make **one cheap ready probe** before the real work — call `list_instances` (or `check_tools`): an instance back → **ready**; an error → *Failure handling*.
 2. **Connect & import** — `list_instances` / `connect_instance` to reach the running Ghidra, then `import_file` to load the `.so` (auto-analysis runs by default; `run_analysis` / `reanalyze` to re-run).
 3. **Load the tool groups you need — this is the step people miss.** Only the default groups `listing`, `function`, `program` are advertised on connect; the rest of the ~200 tools stay hidden until loaded. **Cross-references and the call graph live in the `xref` group, which is NOT default** — if you "can't find an xref tool," you simply haven't loaded it. `list_tool_groups`, then `load_tool_group("xref")` (and `analysis`, `malware`, `emulation`, `datatype`, `symbol` as needed); `check_tools` / `search_tools("xref")` confirm. **Never hand-scan bytes for `bl`/`blr` or map the PLT yourself — load `xref` and call `get_full_call_graph`** (that improvised fallback is the locked `adhoc_script` decision). See *ghidra-mcp tool groups*.
-4. **Decompiler precheck.** `doctor` reports `ghidra.decompiler_present` for this platform. `false` → *Failure handling*.
+4. **Record the address map** — read this library's image base from Ghidra (`get_metadata` → `base_address`, hex; don't assume it) and note one anchor export, e.g. `JNI_OnLoad`, at its Ghidra and ELF address (`nm -D` / Ghidra − base). Every address you report needs both (`AGENTS.md` → Reporting).
+5. **Decompiler precheck.** `doctor` reports `ghidra.decompiler_present` for this platform. `false` → *Failure handling*.
 
 ### 4. Map native methods to their Java declarations (JNI / RegisterNatives / JNA)
 Classify the binding first, then follow **`references/jni-mapping.md`** (Java-endpoint enumeration, `jni_tools.py`, `JNINativeMethod[]` reconstruction, the encrypted-name static boundary). An app may use more than one:
@@ -69,7 +72,7 @@ Classify the binding first, then follow **`references/jni-mapping.md`** (Java-en
 - Many checks are offloaded here *from* Java — **check both layers** (`java-analysis` has the Java-side RASP/anti-analysis playbooks).
 
 ### 6. Report
-See *Reporting*.
+**`→ Decision point: findings_checkpoint`** — recap the native-layer findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**. Then see *Reporting*.
 
 ## Commands
 Extract just the libraries (absolute paths, into `<ws>`):
@@ -120,8 +123,10 @@ Deep procedures live in `references/` — `Read` the relevant file when the task
 | Native **RASP** — anti-root, anti-debug, anti-hook (trampoline/inline-hook detection), anti-Frida, anti-tamper / `.text`-integrity (hooking changes `.text` → hash mismatch) | `references/rasp.md` |
 
 ## Reporting
-Per finding: **item → `lib/<abi>/x.so @ 0x…` (function) → what it is/does → how resolved → confidence**, and **evidence-backed** — the **tool + exact query** (e.g. `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")`) plus a **verbatim decompile/disasm excerpt** (large dumps → `<ws>/evidence/<id>.txt`), so the user can **Go To `0x…` in Ghidra** and verify it themselves. Cross-check against the KB and cite on agreement.
+**Show it in chat as you go:** post a finding card (`AGENTS.md` → Reporting) for each significant finding when you confirm it, with verbatim decompile/disasm lines, not just a claim.
+
+Per finding: **item → `lib/<abi>/x.so`, function, Ghidra `0x…` · ELF/r2 `0x…` → what it is/does → how resolved → confidence**, and **evidence-backed** — the **tool + exact query** (e.g. `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")`) plus a **verbatim decompile/disasm excerpt** (large dumps → `<ws>/evidence/<id>.txt`), so the user can **Go To `0x…` in Ghidra** or run `s 0x…; af; pdf` in r2 and verify it themselves. Cross-check against the KB and cite on agreement.
 
 **Record in the case notes** (`notes.md` — `AGENTS.md` → Reporting): library name, `JNI_OnLoad`/`RegisterNatives` bindings, resolved syscalls/checks with **verbatim offsets**, and anything left unresolved (and why). Native decompiles and emulation are expensive — re-read the notes before re-analyzing.
 
-**Final report:** generate `<ws>/report.md` from the notes via [`templates/analysis-report.md`](../../../templates/analysis-report.md) at wrap-up or on request.
+**Final report:** generate `<ws>/report.md` from the notes via [`templates/analysis-report.md`](../../../templates/analysis-report.md) at wrap-up or on request, including the indicator index. The analysis isn't finished until it exists.

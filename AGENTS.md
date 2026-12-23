@@ -94,16 +94,32 @@ The session's conversation and task list are not durable: context gets summarize
 - **Where:** `notes.md` at the root of *that APK's* target workspace (`<apk-dir>/<apk-name>_analysis/notes.md`, see **Target workspace**), one per target. Start it from [`templates/analysis-notes.md`](templates/analysis-notes.md).
 - **When:** create it on the first real analysis of a target; **append** as you confirm facts; **re-read it before reasoning or answering** so you cross-reference what's already known instead of re-fetching.
 - **What goes in:** target metadata + APK SHA-256, resolved obfuscated→FQN mappings, findings by category with **exact locations and verbatim offsets/opcodes**, decoded strings/keys, signing decisions, and open questions / next steps. Keep provenance markers (`[I]`/`[U]`/`[V:]`/`[AI Synthesis]`) exactly as in the Knowledge base section.
-- **Evidence-backed:** every finding records the **tool + exact query** that produced it and a **verbatim evidence excerpt** (large dumps → `<ws>/evidence/<id>.txt`, cited by id), plus **manual-review coordinates** so the user can reach it themselves — jadx (`Class#method [classesN.dex]`) or Ghidra (`lib/<abi>/x.so @ 0x…`). This is what makes `no_fabrication` auditable and what the final report is built from.
+- **Evidence-backed:** every finding records the **tool + exact query** that produced it and a **verbatim evidence excerpt** (large dumps → `<ws>/evidence/<id>.txt`, cited by id), plus **manual-review coordinates** so the user can reach it themselves — jadx (`Class#method [classesN.dex]`), Ghidra, or r2 (`lib/<abi>/x.so`, with the address for each; see **Reporting**). This is what makes `no_fabrication` auditable and what the final report is built from.
 - **What stays out:** secrets you must not persist — never write a **release keystore password** (or its file contents) into notes; record only the signing *mode*, keystore path, alias, and output hash. Don't duplicate general KB knowledge (that lives in `llm-re-wiki`); notes are *this-target-specific* facts.
 - **Not the same as:** the UI task list (tracks the current operation's *steps*), `llm-re-wiki` (general cross-target knowledge), or the CLAUDE memory dir (facts about the user/project). If you want graph reasoning over notes, that's `graphify`, not a bespoke store.
 
 ## Reporting — evidence-backed & reproducible
-Findings are a deliverable the user can audit, not assertions to take on trust. Two rules hold for every finding, in the notes and in the final report:
+Findings are a deliverable the user can audit, not assertions to take on trust. Two rules hold for every finding — **in chat as you go**, in the notes, and in the final report:
 - **Evidence-backed.** Record the **exact tool + query/args** that produced it and a **verbatim excerpt** of the output (offsets/opcodes/FQNs byte-for-byte; large dumps saved to `<ws>/evidence/<id>.txt` and cited by id). This is `no_fabrication` made auditable — never present an offset/FQN/opcode/decoded value you didn't read from a tool.
-- **Manually reviewable.** Give coordinates a human can jump to without you: Java/Smali as `Class#method [classesN.dex]` (open in jadx-GUI, Smali tab if the java decompile fails), native as `lib/<abi>/x.so @ 0x…` (Go To in Ghidra), resources as the path inside the APK. Pin the **APK SHA-256** so the coordinates map to the exact build.
+- **Manually reviewable.** Give coordinates a human can jump to without you: Java/Smali as `Class#method [classesN.dex]` (open in jadx-GUI, Smali tab if the java decompile fails), native as `lib/<abi>/x.so`, function name, and **both** addresses (below), resources as the path inside the APK. Give class/method names as they appear in the DEX; if jadx shows a renamed alias, give both. Pin the **APK SHA-256** so the coordinates map to the exact build.
 
-**The final report** is the human-facing deliverable, **generated from `notes.md`** via [`templates/analysis-report.md`](templates/analysis-report.md) and written to `<ws>/report.md`. Produce it at the end of an engagement or whenever the user asks; it embeds the evidence excerpts/logs and a "how to review these yourself in jadx/Ghidra" section. Static-only limits and anything unresolved go in its dynamic-follow-ups section as **proposals**, never as performed steps.
+**Native addresses — Ghidra and r2 differ.** Ghidra loads a library at an image base; r2, `nm`, and `readelf` use the ELF's own virtual addresses (VMA). For a normal `.so` linked at 0, **ELF/r2 address = Ghidra address − image base**. Read the image base from Ghidra per library (`get_metadata` → `base_address`, hex) — never assume it, it varies by architecture and import. Record it once per library with an **anchor**: one exported symbol (e.g. `JNI_OnLoad`) at its address in both views, so the user can confirm the mapping. An ELF address is **not** a file offset (data segments usually differ); label it correctly, and give a file offset only if you read it from the segment table.
+
+**Finding cards in chat.** Show each significant finding when you confirm it, not only at the end — a card, not a narration ("breakthrough") without proof:
+```text
+F<n> · <title> · confidence: <high|med|low> [marker]
+Where:    <Class#method [classesN.dex]>  |  <x.so  FUN_… · Ghidra 0x… · r2 0x…>
+Evidence: <3–8 verbatim lines of tool output>   (full: evidence/E<k>.txt)
+Verify:   <jadx: Class → method (Smali tab)>  |  <Ghidra: G → 0x… · r2: s 0x…; af; pdf>
+Unsure:   <what is inferred or still open, or "nothing">
+```
+Routine steps need no card. Save the evidence and the `notes.md` entry at the same moment, with the same id.
+
+**→ Decision point: `findings_checkpoint`** — when a phase ends (triage, Java, native) and before the final report: recap its cards, list open questions, recommend the next step, and wait for the user to continue, redirect, correct, or ask for the report.
+
+**→ Decision point: `user_finding`** — when the user reports their own finding or disputes yours, re-check it with the engines at that location, then mark it **confirmed / corrected / disputed** and revisit whatever was built on it. If the binary contradicts them, show the evidence rather than agreeing. Convert their address first if it came from r2. Record it in the notes as `[User]` (reported by the user) until a tool confirms it.
+
+**The final report** is the human-facing deliverable, **generated from `notes.md`** via [`templates/analysis-report.md`](templates/analysis-report.md) and written to `<ws>/report.md`. Produce it at the end of an engagement or whenever the user asks; it embeds the evidence excerpts/logs, an **indicator index** (every class, method, function, string, constant and syscall of interest, with its location), and a "how to review these yourself in jadx/Ghidra/r2" section. **An analysis isn't finished until `report.md` exists** and every evidence id it cites resolves; if you stop earlier, say it is incomplete and what is missing. Static-only limits and anything unresolved go in its dynamic-follow-ups section as **proposals**, never as performed steps.
 
 ## Capabilities & Skill Routing
 - **MCP Management** (`mcp-lifecycle`): preflight (`doctor`), status, self-tests, and the low-level install/register ops that `install.sh` / `uninstall.sh` drive — for the engines (`jadx-headless`, `ghidra-mcp`) and the optional `llm-re-wiki` KB.

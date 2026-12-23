@@ -91,4 +91,4 @@ For a small input domain you can also brute-force/evaluate (emulate) to confirm 
 ---
 
 ## Reporting
-Per finding: **technique → function@offset (`lib.so @ 0x…`) → what it hides/does → how resolved (which tool/emulation) → confidence**. Keep offsets/opcodes/registers verbatim, cross-check against the KB and cite on agreement, and record in the case notes (`notes.md`). If a resolution needed a tool that wasn't available, say so and what remains unresolved.
+Per finding: **technique → function@offset (`lib.so`, Ghidra `0x…` · ELF/r2 `0x…`) → what it hides/does → how resolved (which tool/emulation) → confidence**. Keep offsets/opcodes/registers verbatim, cross-check against the KB and cite on agreement, and record in the case notes (`notes.md`). If a resolution needed a tool that wasn't available, say so and what remains unresolved.

@@ -10,7 +10,7 @@ Loaded on demand from `native-analysis`. Assumes the SKILL.md triage + Ghidra-br
 Native libs are a favourite hiding place for keys devs think are "safe in C".
 - **Find:** `strings -a -n 6 <so>` for API keys (`AIza`, `AKIA`), tokens, `Bearer`, `-----BEGIN`, JWT (`eyJ`), backend/C2 URLs (`http`/`https`), `.firebaseio.com`, S3 buckets; and crypto material — AES/HMAC key-looking byte arrays, IVs, embedded certs / pinned SPKI hashes.
 - **Confirm in Ghidra:** xref the string / `.rodata` constant to the function that uses it (e.g. a key passed into an AES init) to prove it's live, not dead data.
-- **Report:** value's location (`lib.so @ 0x…`) + kind + the using function. Don't copy a full live secret beyond what identifies it.
+- **Report:** value's location (`lib.so`, Ghidra `0x…` · ELF/r2 `0x…`) + kind + the using function. Don't copy a full live secret beyond what identifies it.
 
 ## 2. Weak / misused crypto
 - **Find (imports + constants):** `nm -D`/`readelf --dyn-syms` for `AES_*`, `DES_*`, `RC4`, `MD5_*`, `SHA1_*`, OpenSSL `EVP_*`, Android `CCCrypt`; `strings` for `AES/ECB`, `DES`, `MD5`. In Ghidra, hardcoded key/IV constants fed into the cipher init; hand-rolled/custom crypto loops.
@@ -33,4 +33,4 @@ Native libs are a favourite hiding place for keys devs think are "safe in C".
 ---
 
 ## Reporting
-Per hit: **category → `lib.so @ 0x…` (or symbol/string) → why it matters → confidence.** Write to `notes.md` (Findings / Attack surface), mark unverified `[U]`, and cross-check key formats / known-vuln library versions against `llm-re-wiki`. Thin results on a clearly-protected lib → pivot to `references/anti-analysis.md`.
+Per hit: **category → `lib.so`, Ghidra `0x…` · ELF/r2 `0x…` (or symbol/string) → why it matters → confidence.** Write to `notes.md` (Findings / Attack surface), mark unverified `[U]`, and cross-check key formats / known-vuln library versions against `llm-re-wiki`. Thin results on a clearly-protected lib → pivot to `references/anti-analysis.md`.

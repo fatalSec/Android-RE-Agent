@@ -122,6 +122,33 @@ decisions:
     note: Only when paths genuinely diverge and cost real work; never for an
           obvious next step or when one path clearly dominates. (Former Rule 7.)
 
+  # ---- Findings (the user steers the analysis, not just the risky actions) --
+  findings_checkpoint:
+    handling: ask
+    default: continue
+    locked: false
+    summary: A phase of a multi-phase analysis just finished (triage, Java, native), or
+             the final report is about to be written.
+    note: Show the phase's finding cards (AGENTS.md -> Reporting), the open questions and a
+          recommended next step, then wait. Once per phase, never per finding or per tool
+          call; a single narrow question needs none. Set to auto for unattended runs - the
+          cards are still shown, the agent just doesn't wait.
+    options:
+      - continue  # take the recommended next step
+      - redirect  # the user picks a different target, or goes deeper on a finding
+      - correct   # the user disputes a finding or adds their own (-> user_finding)
+      - report    # stop here and write the final report
+
+  user_finding:
+    handling: auto
+    default: recheck
+    locked: false
+    summary: The user reports their own finding, or says one of yours is wrong.
+    note: Re-check it with the engines at the exact location given before building on it, then
+          mark it confirmed / corrected / disputed and revisit every finding that depended on
+          it. If the binary contradicts the user, show the evidence - don't just agree. If
+          the location is missing or ambiguous, ask for it.
+
   # ---- Cost -----------------------------------------------------------------
   expensive_step:
     handling: auto

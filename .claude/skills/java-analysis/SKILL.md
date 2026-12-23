@@ -34,6 +34,8 @@ Resolve the opening decision points (**`→ prior_workspace_exists`**, **`→ an
 
 Only then decompile deeper — drill down, don't dump (Guardrails).
 
+**`→ Decision point: findings_checkpoint`** — recap the triage findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**.
+
 ### 2. Attack surface & entry points (general overview requests)
 Run the triage above, then:
 - Start from `get_app_info` for package/version/SDK/permissions, and the manifest (`get_android_manifest`, sliced with `section=`).
@@ -48,7 +50,7 @@ Run the triage above, then:
 - **Pivot rule.** RASP and anti-analysis are two ends of one problem. If plain-text RASP searches come back empty on an app that is clearly protected (hidden-symbols heuristic), the checks are hidden — switch from `references/rasp.md` to `references/anti-analysis.md` (string decryption, reflection) and to the `native-analysis` skill. `System.loadLibrary` + `native` methods mean checks may be offloaded to `.so` → hand to `native-analysis`.
 
 ### 4. Report
-See *Reporting*.
+**`→ Decision point: findings_checkpoint`** — recap the Java-layer findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**. Then see *Reporting*.
 
 ## Commands — jadx-headless selection & cost
 Cheap → expensive; drill down, don't dump:
@@ -90,5 +92,6 @@ Deep procedures for the hard cases live in `references/` — `Read` the relevant
 - **Plain-text symbols absent but string encryption/reflection detected** → tell the user:
   > *"No plain-text RASP symbols were found. However, active anti-analysis patterns (string encryption / dynamic reflection) were identified in `<class>`, indicating symbols are intentionally obscured. Investigating the decryptor to reveal hidden target checks..."*
 - **Suggest concrete next steps** (e.g. tracing a bypass, decoding strings, or reversing the smali).
+- **Show it in chat as you go:** post a finding card (`AGENTS.md` → Reporting) for each significant finding when you confirm it, with its evidence lines and jadx path, not just a claim.
 - **Record findings evidence-backed in the case notes** (`<apk-dir>/<apk-name>_analysis/notes.md`; `AGENTS.md` → Reporting). For each finding capture the **jadx coordinate** `Class#method [classesN.dex]`, the **tool + exact query** that produced it, and a **verbatim smali/java excerpt** as evidence (large dumps → `<ws>/evidence/<id>.txt`), so the user can open the same class/method in jadx-GUI (Smali tab if the java decompile fails) and confirm it. Re-read the notes before answering so you build on what's confirmed instead of re-decompiling.
-- **Final report:** at engagement wrap-up (or on request), generate `<ws>/report.md` from the notes via [`templates/analysis-report.md`](../../../templates/analysis-report.md) — every finding with its location, a "reach it yourself" recipe, and the embedded evidence log.
+- **Final report:** at engagement wrap-up (or on request), generate `<ws>/report.md` from the notes via [`templates/analysis-report.md`](../../../templates/analysis-report.md) — every finding with its location, a "reach it yourself" recipe, the indicator index, and the embedded evidence log. The analysis isn't finished until it exists.

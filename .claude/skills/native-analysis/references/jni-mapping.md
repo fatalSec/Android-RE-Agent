@@ -1,7 +1,7 @@
 # Java ↔ Native Mapping Playbook (JNI · RegisterNatives · JNA)
 
 Loaded on demand from `native-analysis`. Goal: produce an **evidence-backed binding map** —
-every Java endpoint `Class#method(sig)` ↔ its native implementation `lib.so @ 0x…`, tagged with
+every Java endpoint `Class#method(sig)` ↔ its native implementation `lib.so`, Ghidra `0x…` · ELF/r2 `0x…`, tagged with
 the binding mechanism and a confidence. Assumes the SKILL.md triage, the Ghidra-bridge
 prerequisite (§3), and the KB/evidence/no-fabrication rules. The engines do all binary parsing;
 the **deterministic name/signature/offset transforms** are `jni_tools.py` (see below) — never
@@ -98,10 +98,10 @@ runs, then re-import into Ghidra. Never invent a `name`, `signature`, or `fnPtr`
 
 ## Reporting — evidence-backed & reviewable
 Render the binding map as a findings table; per row (per method):
-**Java endpoint `Class#method(sig)` → binding `<static|RegisterNatives|JNA>` → native `lib.so @ 0x…`
+**Java endpoint `Class#method(sig)` → binding `<static|RegisterNatives|JNA>` → native `lib.so`, Ghidra `0x…` · ELF/r2 `0x…`
 → how resolved → confidence.** Each row carries its **evidence** (the tool + exact query — e.g.
 `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")`, or the `jni_tools.py demangle …`
 line — plus a verbatim excerpt; big dumps → `<ws>/evidence/<id>.txt`) and **review coordinates** so
-the user can reach it: jadx `Class#method` and Ghidra **Go To `0x…`**. Record in `notes.md`; the final
+the user can reach it: jadx `Class#method`, Ghidra **Go To `0x…`**, and the ELF/r2 address. Record in `notes.md`; the final
 `report.md` is generated from it (`AGENTS.md` → Reporting). Unresolved/encrypted bindings go in the
 report's dynamic-follow-ups section as proposals.
