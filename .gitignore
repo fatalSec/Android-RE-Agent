@@ -10,10 +10,8 @@ ghidra_*_PUBLIC/
 .mcp.json
 opencode.json
 
-# Per-user policy overrides, backups and guard session state
-hitl-policy.local.yaml
-hitl-policy.yaml.user-*
-.guard-state/
+# Machine-written policy default dropped next to the user's edited copy
+hitl-policy.yaml.default
 .opencode/node_modules/
 .opencode/package*.json
 

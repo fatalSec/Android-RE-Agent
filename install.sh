@@ -44,30 +44,6 @@ prompt_user() {  # prompt, default — reads /dev/tty when piped (curl | bash); 
     echo "${a:-$2}"
 }
 
-# User policy edits live in hitl-policy.local.yaml so shipped policy fixes always arrive.
-# stash: before new code lands, back up an edited hitl-policy.yaml and restore the shipped one.
-# apply: once the new code is there, carry the edits into hitl-policy.local.yaml.
-POLICY_OLD=""; POLICY_BASE=""
-policy_stash() {  # home, [fallback base when the home has no git history]
-    local h="$1" base
-    [ -f "$h/hitl-policy.yaml" ] || return 0
-    base="$(mktemp)"
-    git -C "$h" show HEAD:hitl-policy.yaml > "$base" 2>/dev/null || { [ -n "${2:-}" ] && cp "$2" "$base"; } || { rm -f "$base"; return 0; }
-    if ! cmp -s "$base" "$h/hitl-policy.yaml"; then
-        POLICY_OLD="$h/hitl-policy.yaml.user-$(date +%Y%m%d-%H%M%S)"; POLICY_BASE="$base"
-        cp "$h/hitl-policy.yaml" "$POLICY_OLD" && cp "$base" "$h/hitl-policy.yaml"
-    else rm -f "$base"; fi
-}
-policy_apply() {
-    [ -n "$POLICY_OLD" ] || return 0
-    local out
-    if out="$("$PY" "$1/guard/policy.py" migrate --old "$POLICY_OLD" --base "$POLICY_BASE" --root "$1" 2>&1)"; then
-        ok "Policy edits carried into hitl-policy.local.yaml: $(echo "$out" | tr '\n' ' ')"
-    else warn "Could not carry your policy edits over: $out"; fi
-    info "Your previous policy file is saved at $POLICY_OLD"
-    rm -f "$POLICY_BASE"; POLICY_OLD=""
-}
-
 abs_path() {
     "$PY" -c 'import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$1"
 }
@@ -321,18 +297,22 @@ if [ "$TARGET_DIR" = "$SRC" ]; then
     ok "Using the current checkout in place."
 elif [ "$IS_CHECKOUT" -eq 1 ]; then
     mkdir -p "$TARGET_DIR"
-    policy_stash "$TARGET_DIR" "$SRC/hitl-policy.yaml"
+    # Keep the user's edited policy; ship new defaults alongside it as .default.
+    SAVED_POLICY=0
+    [ -f "$TARGET_DIR/hitl-policy.yaml" ] && { cp "$TARGET_DIR/hitl-policy.yaml" "$TARGET_DIR/hitl-policy.yaml.keep" 2>/dev/null; SAVED_POLICY=1; }
     # An existing .opencode/skills link would make cp follow or fail; it is recreated from source.
     [ -L "$TARGET_DIR/.opencode/skills" ] && rm -f "$TARGET_DIR/.opencode/skills"
-    for item in .claude .opencode guard templates AGENTS.md CLAUDE.md README.md hitl-policy.yaml install.sh update.sh uninstall.sh .git; do
+    for item in .claude .opencode templates AGENTS.md CLAUDE.md README.md hitl-policy.yaml install.sh update.sh uninstall.sh .git; do
         [ -e "$SRC/$item" ] && cp -R "$SRC/$item" "$TARGET_DIR/" 2>/dev/null || true
     done
-    policy_apply "$TARGET_DIR"
+    if [ "$SAVED_POLICY" -eq 1 ]; then
+        mv "$TARGET_DIR/hitl-policy.yaml" "$TARGET_DIR/hitl-policy.yaml.default" 2>/dev/null
+        mv "$TARGET_DIR/hitl-policy.yaml.keep" "$TARGET_DIR/hitl-policy.yaml" 2>/dev/null
+        info "Kept your edited hitl-policy.yaml; new defaults are in hitl-policy.yaml.default"
+    fi
     ok "Copied toolkit from $SRC"
 elif [ -d "$TARGET_DIR/.git" ]; then
-    policy_stash "$TARGET_DIR"
     git -C "$TARGET_DIR" pull --ff-only && ok "Updated existing clone." || warn "Could not fast-forward existing clone."
-    policy_apply "$TARGET_DIR"
 else
     case "$REPO_URL" in
         *REPLACE_ME*) err "No source checkout and REPO_URL is a placeholder. Set ANDRE_REPO=<git url> or run install.sh from a checkout."; exit 1 ;;

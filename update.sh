@@ -19,30 +19,6 @@ ok()   { printf "  %b[✓]%b %s\n" "$GREEN" "$RESET" "$1"; }
 warn() { printf "  %b[!]%b %s\n" "$YELLOW" "$RESET" "$1"; }
 info() { printf "  %b[-]%b %s\n" "$DIM" "$RESET" "$1"; }
 
-# User policy edits live in hitl-policy.local.yaml so shipped policy fixes always arrive.
-# stash: before new code lands, back up an edited hitl-policy.yaml and restore the shipped one.
-# apply: once the new code is there, carry the edits into hitl-policy.local.yaml.
-POLICY_OLD=""; POLICY_BASE=""
-policy_stash() {  # home, [fallback base when the home has no git history]
-    local h="$1" base
-    [ -f "$h/hitl-policy.yaml" ] || return 0
-    base="$(mktemp)"
-    git -C "$h" show HEAD:hitl-policy.yaml > "$base" 2>/dev/null || { [ -n "${2:-}" ] && cp "$2" "$base"; } || { rm -f "$base"; return 0; }
-    if ! cmp -s "$base" "$h/hitl-policy.yaml"; then
-        POLICY_OLD="$h/hitl-policy.yaml.user-$(date +%Y%m%d-%H%M%S)"; POLICY_BASE="$base"
-        cp "$h/hitl-policy.yaml" "$POLICY_OLD" && cp "$base" "$h/hitl-policy.yaml"
-    else rm -f "$base"; fi
-}
-policy_apply() {
-    [ -n "$POLICY_OLD" ] || return 0
-    local out
-    if out="$("$PY" "$1/guard/policy.py" migrate --old "$POLICY_OLD" --base "$POLICY_BASE" --root "$1" 2>&1)"; then
-        ok "Policy edits carried into hitl-policy.local.yaml: $(echo "$out" | tr '\n' ' ')"
-    else warn "Could not carry your policy edits over: $out"; fi
-    info "Your previous policy file is saved at $POLICY_OLD"
-    rm -f "$POLICY_BASE"; POLICY_OLD=""
-}
-
 resolve_home() {
     [ -n "${ANDRE_HOME:-}" ] && { echo "$ANDRE_HOME"; return; }
     local sd; sd="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -63,9 +39,7 @@ printf "Toolkit home: %b%s%b\n" "$CYAN" "$HOME_DIR" "$RESET"
 # 1. Pull new code if the home is a git clone (future-friendly); else advise -
 step "Refreshing toolkit code"
 if [ -d "$HOME_DIR/.git" ]; then
-    policy_stash "$HOME_DIR"
     git -C "$HOME_DIR" pull --ff-only && ok "Fast-forwarded." || warn "Could not fast-forward; reconcile with git by hand."
-    policy_apply "$HOME_DIR"
 else
     info "Home is a copy, not a git clone — to pull new toolkit code, re-run install.sh from the latest repo checkout."
 fi
