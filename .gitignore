@@ -10,6 +10,13 @@ ghidra_*_PUBLIC/
 .mcp.json
 opencode.json
 
+# Per-user policy overrides, backups and guard session state
+hitl-policy.local.yaml
+hitl-policy.yaml.user-*
+.guard-state/
+.opencode/node_modules/
+.opencode/package*.json
+
 # Per-target analysis outputs & working memory (user data — never committed)
 *_analysis/
 **/notes.md

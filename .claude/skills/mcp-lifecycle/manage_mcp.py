@@ -891,12 +891,61 @@ def _wiki_status_report() -> dict:
 #   ok | not_installed | not_registered | needs_restart | needs_backend | degraded | empty
 # ---------------------------------------------------------------------------
 
+OUR_SKILLS = ("apk-repack", "java-analysis", "knowledge-base", "mcp-lifecycle", "native-analysis")
+
+
+def find_shadows() -> list[dict]:
+    """User-level copies of our skills/agent that a host could load instead of this toolkit's.
+
+    Older installs copied skills into the user-level folders; those copies never update.
+    """
+    home, found = Path.home(), []
+    for host, base in (("opencode", _XDG / "opencode"), ("claude", home / ".claude"), ("shared", home / ".agents")):
+        for name in OUR_SKILLS:
+            d = base / "skills" / name
+            if (d / "SKILL.md").is_file() and d.resolve() != (WORKSPACE_ROOT / ".claude/skills" / name).resolve():
+                found.append({"host": host, "kind": "skills", "path": str(d), "base": str(base)})
+        for sub in ("agents", "agent"):
+            f = base / sub / "android-re-agent.md"
+            if f.is_file():
+                found.append({"host": host, "kind": sub, "path": str(f), "base": str(base)})
+    return found
+
+
+def archive_shadows() -> int:
+    """Move (never delete) shadowing copies to <base>/archive/android-re-agent-<date>/."""
+    import datetime
+    shadows = find_shadows()
+    if not shadows:
+        log("No shadowing copies found.")
+        return 0
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    for s in shadows:
+        src = Path(s["path"])
+        dest = Path(s["base"]) / "archive" / f"android-re-agent-{stamp}" / s["kind"] / src.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dest))
+        log(f"Archived {src} -> {dest}")
+    return 0
+
+
 def _mcp_registered(reg: dict) -> bool:
     return any(reg.get(k) for k in ("claude_project", "claude_user", "opencode_project", "opencode_global"))
 
 
 def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
     out: dict = {}
+
+    # Skills: a stale user-level copy with the same name can be loaded instead of ours.
+    shadows = find_shadows()
+    out["skills"] = {
+        "kind": "skills", "installed": all((WORKSPACE_ROOT / ".claude/skills" / n / "SKILL.md").is_file() for n in OUR_SKILLS),
+        "registered": None, "attached": None, "backend_required": False,
+        "state": "shadowed" if shadows else "ok",
+        "blocker": ("other copies of this toolkit's skills exist and may load instead: "
+                    + ", ".join(s["path"] for s in shadows)) if shadows else None,
+        "fix": "user runs `python3 .claude/skills/mcp-lifecycle/manage_mcp.py archive-shadows` (moves them, deletes nothing), then restarts" if shadows else None,
+    }
 
     # jadx-headless (self-contained: attached ⇒ ready)
     j_reg = _mcp_registered(jadx)
@@ -1086,6 +1135,10 @@ def main() -> None:
     # doctor (preflight status, JSON)
     sub.add_parser("doctor", help="Preflight: report on-disk/config state of all tools and MCPs as JSON")
 
+    # shadows (stale user-level copies of our skills)
+    sub.add_parser("shadows", help="List user-level copies that could override this toolkit's skills (exit 2 if any)")
+    sub.add_parser("archive-shadows", help="Move those copies to a dated archive folder (nothing is deleted)")
+
     # set-ghidra (persist + validate the user's Ghidra install path)
     p_gh = sub.add_parser("set-ghidra", help="Record the user's Ghidra install path and check its decompiler")
     p_gh.add_argument("path", help="Path to the Ghidra install directory")
@@ -1126,6 +1179,13 @@ def main() -> None:
         wiki(args.sub, agent=args.agent)
     elif args.action == "doctor":
         doctor()
+    elif args.action == "shadows":
+        found = find_shadows()
+        for s in found:
+            print(s["path"])
+        sys.exit(2 if found else 0)
+    elif args.action == "archive-shadows":
+        sys.exit(archive_shadows())
     elif args.action == "set-ghidra":
         # Exit codes let install.sh act on the result: 0 = decompiler present,
         # 3 = install found but no decompiler for this platform, 1 = path doesn't exist.

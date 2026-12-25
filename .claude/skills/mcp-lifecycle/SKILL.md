@@ -88,6 +88,7 @@ python3 .claude/skills/mcp-lifecycle/manage_mcp.py uninstall <jadx-headless|ghid
 ```
 
 ## Failure handling — route by `doctor` `state`
+- **`shadowed`** (`skills` only) → older user-level copies of these skills exist and the CLI may load them instead of this toolkit's. The user runs `python3 .claude/skills/mcp-lifecycle/manage_mcp.py archive-shadows` (moves them to a dated archive folder, deletes nothing), then restarts. Treat it as a blocker: stale skills lack the current decision points.
 - **`not_installed`** → the user runs **`./install.sh`** (it prompts for Ghidra and the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts), then restarts.
 - **`not_registered`** → the engine is present but not in MCP config; the user re-runs `./install.sh`, then restarts.
 - **`needs_restart`** (installed+registered but not attached) → the user **restarts** (`/mcp` in Claude Code; `opencode -c`), then continue.
