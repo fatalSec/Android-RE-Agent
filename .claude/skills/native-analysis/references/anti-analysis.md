@@ -43,14 +43,14 @@ The RASP-relevant core, for at-a-glance *meaning* (the resolver above has the fu
 | 226 `mprotect` · 222 `mmap` | memory | RWX for unpacking / patch own `.text` |
 | 78 `readlinkat` · 26/27 `inotify*` | | `/proc/self/exe`, watch maps/mem |
 
-(ARM32 `armeabi-v7a`: nr in `r7`; `openat`=322, `ptrace`=26, `kill`=37, `mprotect`=125.)
+(ARM32 `armeabi-v7a`: nr in `r7`; `openat`=322, `ptrace`=26, `kill`=37, `mprotect`=125. Encodings: `svc #0` = ARM64 `0xd4000001`, ARM32 `0xef000000` `[AI Synthesis]`, Thumb `0xdf00` `[AI Synthesis]`.)
 
-**Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) find every `svc`; 2) backtrace the value into `w8` — **de-obfuscate arithmetic** (`mov w8,#100; sub w8,w8,#44` → 56), resolving `add`/`sub`/`eor`/table lookups (emulate the setup slice if needed); 3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §5 (`.text` integrity) first, patching may itself be detected.
+**Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) find every `svc`; 2) backtrace the value into `w8` — **de-obfuscate arithmetic** (`mov w8,#100; sub w8,w8,#44` → 56), resolving `add`/`sub`/`eor`/table lookups (emulate the setup slice if needed); 3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected.
 
 **KB:** `kb_search("svc 0 arm64")`, `kb_search("direct syscall anti-debug")`.
 
-## 3. BRK instruction presence
-**What:** `brk #imm` (AArch64, encoding `0xD420xxxx`) raises `SIGTRAP`. Used for **anti-debug** (a `SIGTRAP` handler runs the app's own logic; if a debugger swallows the trap instead, the app detects it), breakpoint/trap-based dispatch, and self-debugging. The `#imm` often selects which branch/handler runs.
+## 3. BRK / BKPT instruction presence
+**What:** `brk #imm` (AArch64, encoding `0xD420xxxx`; ARM32 `bkpt #0` = `0xe1200070` `[AI Synthesis]`, Thumb `bkpt #imm8` = `0xbeXX` `[AI Synthesis]`) raises `SIGTRAP`. Used for **anti-debug** (a `SIGTRAP` handler runs the app's own logic; if a debugger swallows the trap instead, the app detects it), breakpoint/trap-based dispatch, and self-debugging. The `#imm` often selects which branch/handler runs.
 
 **Find & resolve:** search disassembly for `brk`; check for a `sigaction`/`signal` handler registered for `SIGTRAP` (that handler is the real continuation — read it). If control flow depends on the trap, **emulate** (Unicorn's interrupt hook) or read the handler to learn the taken path. Report each `brk` offset, its `#imm`, and the handler.
 

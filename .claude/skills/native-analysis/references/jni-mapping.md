@@ -30,6 +30,14 @@ python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives    #
 - `sig` — JNI descriptor → readable arg/return types (and validates the descriptor).
 - `envslot` — JNIEnv slot ↔ byte offset, to recognize table calls in stripped code (see §B).
 
+### Which tool to use? (decision routing — always pick the deterministic path)
+| Case | First tool | Next step |
+| :--- | :--- | :--- |
+| Static `Java_*` exports present | `jni_tools.py demangle` (or `mangle` from jadx) | Cross-check FQN/sig in jadx (§A) |
+| Clean `JNI_OnLoad`, no `Java_*` exports | `jni_tools.py envslot RegisterNatives` (`0x6b8` arm64 / `0x35c` arm32) | Decompile + `jni_tools.py sig` (§B) |
+| **Obfuscated / packed `JNI_OnLoad`, zero-filled stub table, or encrypted `name`/`sig`** | **`emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"relocs"`** (`references/emulation.md`) | Pass captured `signature` through `jni_tools.py sig` + jadx cross-check |
+| Plain C exports matching `com.sun.jna.Library` | Ghidra exports (no `JNIEnv*`) | Match Java interface params (§C) |
+
 ## Step 0 — enumerate the Java endpoints (jadx side)
 List every method that must have a native counterpart, and the libraries involved:
 - `search_classes_by_keyword(search_in="code", ...)` for the `native` modifier → the `native` method
@@ -90,8 +98,7 @@ JNA binds Java interfaces straight to **plain C exports** — no `JNIEnv*`, no `
 - the `methods` array / `fnPtr` targets live in a **not-yet-decrypted `.text`** region (self-unpacking
   loader), or `JNI_OnLoad` itself is a stub that tail-calls into decrypted code,
 
-then the mapping **cannot be completed statically**. Say so, mark the entries `[U]`, and **propose the
-dynamic step for the user to run** (this agent never executes it, see `AGENTS.md` → Scope): e.g. hook
+then reading the binary alone won't complete the mapping. **→ Pivot to `references/emulation.md` first:** run `emu_tools.py` with `"fake_jni": true` (plus `"elf_file"`/`"load_bias"` for zero-filled relocated tables, and `"svc_mode": "unpack"` if `JNI_OnLoad` or `.init_array` unpacks code pages via `mmap`/`mprotect`). Because `myStr`/decryptors run *before* `RegisterNatives`, intercepting `RegisterNatives` automatically captures the **already-decrypted** `name`, `signature`, and `fn_ptr` — then feed each `signature` through `jni_tools.py sig` and cross-check against jadx. Do **not** hand-write a fake-JNIEnv script. If that still isn't feasible (state you can't seed, device- or server-derived keys), say why, mark the entries `[U]`, and **propose the dynamic step for the user to run** (this agent never executes it, see `AGENTS.md` → Scope): e.g. hook
 `RegisterNatives` (or dump its 4th/3rd args) at runtime, or dump the decrypted pages after the loader
 runs, then re-import into Ghidra. Never invent a `name`, `signature`, or `fnPtr` you did not read
 (`no_fabrication`).

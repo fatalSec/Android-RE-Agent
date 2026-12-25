@@ -55,15 +55,25 @@ can't reconstruct statically (heap/TLS/global written elsewhere), the slice is *
 emulable in isolation — say so, mark the result `[U]`, and either widen the slice or propose the
 dynamic step (dump that state at runtime). Never seed a *guessed* value to force a clean run.
 
+## Deterministic ARM features built into `emu_tools.py` (no ad-hoc harnesses!)
+`emu_tools.py` supports **`arm64`, `arm32`, and `thumb`** (automatically setting `start | 1` for Thumb) and includes the mechanics that previously forced custom scripts. These are **generic** — point them at any `.so`:
+- **Whole-library load (`"elf_file"` + `"load_bias"`):** maps every `PT_LOAD` segment with its real bytes (and bss) at the bias, so reads hit actual code/data and only genuinely-unseeded addresses fault. With `elf_file`, `"code"` is optional and `start`/`stop` are absolute VAs (`load_bias + rva`).
+- **All Android relocation forms (auto with `elf_file`, or an explicit `"relocs"` list):** base-relative (`RELATIVE`), compact **`RELR`**, **Android-packed `APS2`** (`DT_ANDROID_REL`/`RELA`), and symbol-based **`JUMP_SLOT`/`GLOB_DAT`/`ABS64`** — defined symbols resolve to their own address; **imported** symbols point at a per-symbol `ret` stub (see `stub_imports`). Reported under `relocs_applied` (`count`, `by_type`, `imports_stubbed`, `symbols_defined`, `skipped`). Never shift `r_info` by hand; genuinely-unknown types are counted in `skipped`, never guessed.
+- **Import satisfaction (`"stub_imports": true`, default):** imported libc/C++ calls go to logged `ret` stubs instead of crashing at `0x0`, so `JNI_OnLoad` runs to completion. Each call is recorded in `out["import_calls"]` (symbol + args). Seed a real return with `stub_calls`/`svc_stubs` when a specific import's value matters.
+- **Thread pointer:** a TLS block is auto-mapped and `TPIDR_EL0` (arm64) / `TPIDRURO` (arm32) seeded whenever `elf_file`/`fake_jni` is set (or seed `regs.tls` explicitly). Real prologues read the stack guard from TLS immediately, so without this every run faults at offset `~0x28`.
+- **Fake `JavaVM` / `JNIEnv` trap table (`"fake_jni": true`, optional `"inject_jni": true`, `"jni_entry": "vm"|"env"`):** imports `ENV_SLOTS`/`VM_SLOTS` from `jni_tools.py`. Intercepts `GetEnv`, `FindClass`, `RegisterNatives` (walks `JNINativeMethod[]` and emits `out["register_natives"]` with decrypted `name`, `signature`, `fn_ptr`), `GetMethodID`/`GetStaticMethodID`/`GetFieldID`/`GetStaticFieldID`, `NewStringUTF`, `GetStringUTFChars`, `ExceptionCheck`/`Clear`, and logs unmodeled slots. `"jni_stub_rets"` overrides any slot's return (by index or name) — the override wins even for a modelled call.
+- **Per-syscall stubs & unpack mode:** `"svc_stubs": {"56": "0x3"}` returns per-syscall values keyed by `w8`/`r7`; `"svc_mode": "unpack"` wires a bump-allocating `mmap`/`mprotect`/`munmap`/`madvise` handler (honouring `MAP_FIXED` + hint address) and reports `svc_counts` + `mmap_ops`. `svc` vs `brk`/`bkpt` is told apart by interrupt number; traps stop cleanly with `status: "interrupt"` unless `"stub_brk": true` (which advances past the trap so it can't loop).
+- **`stub_calls` logs args:** each forced-return records the argument registers it saw (`out["stub_calls"]`) — the generic "observe a call through any function pointer/table" primitive.
+- **Honest run status:** reaching `stop` → `ok`; an unseeded read → `unmapped-access` with `fault.addr`; a `stop` never reached before the instruction/time cap → **`incomplete`** (never `ok`). `read_mem` includes `ascii_lossy` alongside raw `hex`; `trace` reports `trace_truncated`/`trace_cap_hit`.
+- **Runs under plain `python3`:** if Unicorn isn't importable it re-execs into the optional-tools venv recorded in `.mcp-tools/venv.conf`; if that lacks it too, it prints the install hint (`optional_tool_install`).
+
 ## Per-technique use (see `anti-analysis.md` for the static find-step)
-- **String decryptor (§1):** seed the ciphertext pointer + key/length, `stop` after the output write,
-  `read_mem` the output buffer. Enumerate call-site args to batch-decode.
-- **Opaque predicate (§4):** emulate the predicate block, `read_regs` the condition/flag register;
-  the concrete value marks the dead branch.
-- **CFF dispatcher (§5):** drive the dispatcher across state values (seed the state var, read the next
-  state) to recover the real block-to-block transitions.
-- **Indirect branch (§6):** emulate the slice that computes `Xn`, `read_regs` the target register
-  (iterate an index for a jump table).
+- **Obfuscated `JNI_OnLoad` / `RegisterNatives`:** set `"fake_jni": true`, `"inject_jni": true`, `"jni_entry": "vm"`, plus `"elf_file"`/`"load_bias"` (if stub tables are zero-filled). Pass captured `signature` strings through `jni_tools.py sig` and cross-check `Class#method` in jadx.
+- **Self-unpacking loader:** set `"elf_file"`/`"load_bias"` + `"svc_mode": "unpack"`, stop after the decrypt loop, dump the unpacked region via `read_mem` (or file export), re-import into Ghidra, and re-run triage (`jni-mapping`, `string-recovery`, `rasp`).
+- **String decryptor (§1):** seed the ciphertext pointer + key/length, `stop` after the output write, `read_mem` the output buffer. Enumerate call-site args to batch-decode.
+- **Opaque predicate (§4):** emulate the predicate block, `read_regs` the condition/flag register; the concrete value marks the dead branch.
+- **CFF dispatcher (§5):** drive the dispatcher across state values (seed the state var, read the next state) to recover the real block-to-block transitions.
+- **Indirect branch (§6):** emulate the slice that computes `Xn`/`Rn`, `read_regs` the target register (iterate an index for a jump table).
 - **MBA (§7):** emulate over a small input domain to confirm the simplified value (cross-check z3/SiMBA).
 
 ## KB grounding & reporting

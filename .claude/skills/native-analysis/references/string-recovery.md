@@ -50,11 +50,11 @@ feed the emulator (or decode by hand for trivial schemes).
 | **Per-string unique key** | each literal independently keyed | **emulate per call site** (no shared keystream) |
 | **Whole-`.rodata` decrypt at init** | constructor decrypts a blob (packer-like) | **emulate the init slice**, or static boundary (below) |
 
-**The emulate path (most of the table) → `references/emulation.md`:** extract the decryptor's byte
+**The emulate path (most of the table) → `→ Pivot:` `references/emulation.md`:** extract the decryptor's byte
 range + load address from Ghidra, seed the entry state (ct pointer, key, len — and a nonce/IV for
-keystream schemes), `stop` after the output write, `read_mem` the output buffer. **Batch-decode:**
+keystream schemes), `stop` after the output write, `read_mem` the output buffer (`ascii_lossy` + `hex`). If the decryptor itself is hidden behind packed/relocated code or dynamic `RegisterNatives`, first run `emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"load_bias"` (and `"svc_mode": "unpack"` if it maps pages) to pinpoint the decryptor's `fn_ptr` (`references/jni-mapping.md`). **Batch-decode:**
 enumerate the call-site args (Step 3) and run one spec per string (or loop the decryptor over the
-index). Keep each spec + result under `<ws>/evidence/`.
+index). Keep each spec + result under `<ws>/evidence/`. **After recovering strings, feed them back** into `references/rasp.md`, `references/jni-mapping.md`, and `notes.md` (Merge & Synthesize step).
 
 ## Static boundary — when plaintext isn't recoverable at rest
 `no_fabrication` + Scope: say so and **propose the dynamic step**, never guess a value.

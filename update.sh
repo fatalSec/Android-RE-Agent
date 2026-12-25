@@ -47,13 +47,18 @@ fi
 # 2. Re-register engines (idempotent, user scope) ----------------------------
 step "Re-registering MCP engines (user scope)"
 "$PY" "$MGR" install jadx-headless --global || warn "jadx-headless refresh reported an error."
-if "$PY" "$MGR" doctor 2>/dev/null | "$PY" -c "import sys,json;d=json.load(sys.stdin);sys.exit(0 if d['ghidra_mcp']['ghidra'].get('ghidra_dir') else 1)" 2>/dev/null; then
+BRIDGE_VENV="$HOME_DIR/.mcp-tools/ghidra-mcp-bridge/.venv"
+if [ -f "$HOME_DIR/.mcp-tools/venv.conf" ]; then
+    CONF_BV="$(sed -n 's/^GHIDRA_BRIDGE_VENV=//p' "$HOME_DIR/.mcp-tools/venv.conf" | head -1)"
+    [ -n "$CONF_BV" ] && BRIDGE_VENV="$CONF_BV"
+fi
+if [ -x "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" ] && [ -f "$BRIDGE_VENV/bin/bridge-mcp-ghidra" ] && ls "$HOME_DIR/.mcp-tools/ghidra-mcp"/target/GhidraMCP-*.jar >/dev/null 2>&1; then
     "$PY" "$MGR" install ghidra-mcp --global || warn "ghidra-mcp refresh reported an error."
 else
-    info "No Ghidra path recorded — skipping native refresh (set it: install.sh --ghidra <dir>)."
+    info "ghidra-mcp headless server not built yet — run: $HOME_DIR/install.sh --ghidra <dir>"
 fi
 
-# 4. Health check ------------------------------------------------------------
+# 3. Health check ------------------------------------------------------------
 step "Health check (doctor)"
 "$PY" "$MGR" doctor || true
 

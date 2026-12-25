@@ -13,7 +13,7 @@ Static Java/Smali analysis through the `jadx-headless` MCP, which reads the APK 
 - **Drill down, don't dump.** `resolve_class` (if the name is fuzzy/obfuscated) → `get_class_summary` → `get_method_body` for the one method you need. Reserve `get_class_source` / `get_smali_of_class` for whole-class reads, and page them with `offset` + `max_bytes` on large classes.
 - **Framework filtering.** Ignore boilerplate SDKs (`androidx.*`, `kotlin.*`, `com.google.*`) unless directly relevant, but always inspect flattened or renamed packages (`a.b.c`, `util.x`, root package).
 - **Hidden-symbols heuristic (pivot to anti-analysis) — do not assume the app lacks protection.** If searches for plain-text RASP symbols (`"su"`, `"frida"`, `"/proc/self/maps"`, `"test-keys"`) return zero or negligible hits in a protected app, treat the missing strings as a strong indicator of **anti-analysis / string encryption / dynamic reflection**, and pivot immediately to uncover the encrypted strings and reflection bridges.
-- **Static only.** Anything that only materializes at runtime is out of scope: say so plainly and **propose** the dynamic steps for the user to run (`AGENTS.md` → Scope).
+- **Static only — never run the app.** If native code computes the value (a decrypted string, say), hand it to `native-analysis`, which can emulate the slice offline with Unicorn. If it truly needs the running app, say so plainly and **propose** the dynamic steps for the user to run (`AGENTS.md` → Scope).
 - **Case notes live in the target workspace** beside the APK (`<apk-dir>/<apk-name>_analysis/notes.md`), never in the agent home.
 
 ## Decision points (`hitl-policy.yaml`)
@@ -49,7 +49,9 @@ Run the triage above, then:
 - **Load the matching playbook** (*Playbooks* below).
 - **Pivot rule.** RASP and anti-analysis are two ends of one problem. If plain-text RASP searches come back empty on an app that is clearly protected (hidden-symbols heuristic), the checks are hidden — switch from `references/rasp.md` to `references/anti-analysis.md` (string decryption, reflection) and to the `native-analysis` skill. `System.loadLibrary` + `native` methods mean checks may be offloaded to `.so` → hand to `native-analysis`.
 
-### 4. Report
+### 4. Merge, Synthesize & Report
+Before the checkpoint, **merge & synthesize** across `notes.md`: re-read Resolved map, Recovered strings, Attack surface, RASP, and any native/JNI findings handed back from `native-analysis`; re-classify earlier empty/placeholder checks once obfuscated strings or native handlers resolve, and link Java caller ↔ native `fnPtr` ↔ decoded indicator explicitly.
+
 **`→ Decision point: findings_checkpoint`** — recap the Java-layer findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**. Then see *Reporting*.
 
 ## Commands — jadx-headless selection & cost
@@ -71,7 +73,7 @@ jadx fails two ways on a large obfuscated method: it emits an **anti-decompile s
 2. **Fall to method smali — the floor.** If `get_method_body` still fails or times out, `get_method_smali` returns the method's raw bytecode. Treat "jadx can't decompile it" as "read the smali," not "blocked".
 3. **Handle size.** `get_method_smali` takes `max_bytes` but **cannot page** (no `offset`), so a single giant method may truncate. To read it in full, raise `max_bytes`, or page `get_smali_of_class` (which takes `offset`+`max_bytes`) and locate the method. Don't dump the whole class blindly.
 4. **Narrow, don't read it all.** For a massive method, use `get_class_summary` and `get_xrefs_to_method`/`get_xrefs_to_field` to jump to what matters — `invoke-*` sinks, string/reflection call sites, `packed-switch`/`sparse-switch` dispatch (CFF). For CFF / opaque predicates / MBA inside it, see `references/anti-analysis.md` §4–§5.
-5. **Know the boundary.** If the method or class is **absent entirely** (not a stub/timeout — it simply isn't in the DEX), that's not a decompile failure: it's packing / runtime class loading (`references/anti-analysis.md` §1). Smali won't help, and neither will any static tool — this is the **static boundary**. Logic offloaded to a `.so` → hand it to `native-analysis` (still static). Logic only materialized at runtime (decrypted/loaded DEX) → say so plainly and **propose** the dynamic steps for the user to run (this agent doesn't execute them).
+5. **Know the boundary.** If the method or class is **absent entirely** (not a stub/timeout — it simply isn't in the DEX), that's not a decompile failure: it's packing / runtime class loading (`references/anti-analysis.md` §1). Smali won't help, and neither will any static tool — this is the **static boundary**. Logic offloaded to a `.so` → hand it to `native-analysis` (still static; it can emulate a native decryptor offline). Logic you can't recover that way (decrypted/loaded DEX) → say so plainly and **propose** the dynamic steps for the user to run (this agent doesn't execute them).
 
 ### Other failures
 - **Plain-text RASP searches return nothing** → hidden-symbols heuristic + pivot rule (Workflow §3); never report "no protection".

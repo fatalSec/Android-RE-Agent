@@ -37,7 +37,7 @@ Ghidra needs the `.so` as a file on disk.
 
 ### 2. Triage — cheap CLI recon, before Ghidra (optional)
 Fast static recon with standard binutils/LLVM tools on the extracted `.so`; a missing tool is **`→ Decision point: optional_tool_install`** (install / path / skip). This pass is an **optional convenience, not a requirement** — Ghidra (§3) already parses exports, imports, sections, entropy, and `JNI_OnLoad`. On a host without GNU binutils (e.g. macOS, where native `nm`/`objdump` barely read ELF), either install real ELF tooling (`llvm`/`binutils` give `llvm-readelf`/`readelf`/`llvm-nm`) or **skip straight to Ghidra**. Writing a substitute triage script instead is **`→ Decision point: adhoc_script`** (locked — ask first).
-- **Hardening posture (low-hanging fruit):** `checksec --file=<so>` (or `readelf -hld`) — NX, PIE, RELRO, stack canary; `readelf -dW` for `SONAME`/`NEEDED`/`RUNPATH`.
+- **Hardening posture (low-hanging fruit):** `checksec --file=<so>` (or `readelf -hld` / `llvm-readelf -hld`) — NX, PIE, RELRO, stack canary; `readelf -dW` for `SONAME`/`NEEDED`/`RUNPATH`; `file <so>` for a quick magic/arch/stripped sanity check (catches disguised files). On macOS, `llvm-objdump` / `llvm-readelf` / `llvm-nm` are the clean ELF equivalents.
 - **Exports → which binding:** `nm -D --defined-only <so>` / `readelf --dyn-syms`. `Java_<pkg>_<class>_<m>` exports ⇒ **static JNI**; none, but `JNI_OnLoad` present ⇒ **dynamic `RegisterNatives`**; plain C exports matching Java method names ⇒ **JNA**. All three are resolved in §4.
 - **Imports → RASP hints:** `ptrace`, `fork`, `prctl`, `dl_iterate_phdr`, `__system_property_get`, `pthread_create`, `dlopen` hint at anti-debug / integrity / watchdogs.
 - **String sweep:** `strings -a -n 6 <so>` for `/proc/self/maps`, `/proc/self/status`, `/system/bin/su`, `frida`, `TracerPid`, URLs, `AES`/key material, bundled `.so`/path names. **Thin or junk strings ⇒ string encryption** (`references/string-recovery.md`) — a signal, not "nothing here".
@@ -51,19 +51,20 @@ If triage is its own phase (not already covered by a Java one): **`→ Decision 
 ### 3. Load into Ghidra via the `ghidra-mcp` bridge
 1. **Preflight — attached ≠ ready** (`mcp-lifecycle` Workflow 1; `AGENTS.md` → Readiness model). Two distinct layers; don't collapse them:
    - **Attached?** Are the `ghidra-mcp` tools in your registry? If not → *Failure handling*.
-   - **Ready?** Attached only means the **bridge server** launched (OpenCode shows it "connected"); the bridge still needs its **backend**, a running Ghidra with the **GhidraMCP plugin** enabled. Make **one cheap ready probe** before the real work — call `list_instances` (or `check_tools`): an instance back → **ready**; an error → *Failure handling*.
+   - **Ready?** Attached only means the **launcher/bridge** started (OpenCode shows it "connected"); headless `ghidra-mcp` auto-starts its server via `.mcp-tools/ghidra-mcp-serve.sh` on first use (no GUI or plugin). Make **one cheap ready probe** before the real work — call `list_instances` (or `check_tools`): success → **ready**; an error → *Failure handling*.
 2. **Connect & import** — `list_instances` / `connect_instance` to reach the running Ghidra, then `import_file` to load the `.so` (auto-analysis runs by default; `run_analysis` / `reanalyze` to re-run).
 3. **Load the tool groups you need — this is the step people miss.** Only the default groups `listing`, `function`, `program` are advertised on connect; the rest of the ~200 tools stay hidden until loaded. **Cross-references and the call graph live in the `xref` group, which is NOT default** — if you "can't find an xref tool," you simply haven't loaded it. `list_tool_groups`, then `load_tool_group("xref")` (and `analysis`, `malware`, `emulation`, `datatype`, `symbol` as needed); `check_tools` / `search_tools("xref")` confirm. **Never hand-scan bytes for `bl`/`blr` or map the PLT yourself — load `xref` and call `get_full_call_graph`** (that improvised fallback is the locked `adhoc_script` decision). See *ghidra-mcp tool groups*.
 4. **Record the address map** — read this library's image base from Ghidra (`get_metadata` → `base_address`, hex; don't assume it) and note one anchor export, e.g. `JNI_OnLoad`, at its Ghidra and ELF address (`nm -D` / Ghidra − base). Every address you report needs both (`AGENTS.md` → Reporting).
 5. **Decompiler precheck.** `doctor` reports `ghidra.decompiler_present` for this platform. `false` → *Failure handling*.
 
-### 4. Map native methods to their Java declarations (JNI / RegisterNatives / JNA)
-Classify the binding first, then follow **`references/jni-mapping.md`** (Java-endpoint enumeration, `jni_tools.py`, `JNINativeMethod[]` reconstruction, the encrypted-name static boundary). An app may use more than one:
-- **Static JNI** — `Java_<class>_<method>[__argsig]` exports present. The first two params are `JNIEnv *env` + `jobject thiz` (or `jclass clazz`), then the Java args.
-- **Dynamic `RegisterNatives`** — no `Java_` symbols but `JNI_OnLoad` is exported; the `{name, signature, fnPtr}` table is built at runtime, often via the `JNIEnv` table (`env+0x6b8` on arm64). `load_tool_group("xref")`, decompile `JNI_OnLoad`, then `get_full_call_graph`/`get_xrefs_to` on the `RegisterNatives` site and each `fnPtr` — not a hand-written `bl`/`blr` scan.
-- **JNA** — plain C exports bound to a `com.sun.jna.Library` interface (`Native.load`/`Native.register`), no `JNIEnv*`.
+### 4. Inspect constructors & map native methods (`.init_array` / JNI / `RegisterNatives` / JNA)
+- **Check `.init_array` / `.init` / `DT_INIT` first** (alongside `JNI_OnLoad`): many packers, string decryptors, anti-debug checks, and `.text` integrity hashes execute during `dlopen`, **before** `JNI_OnLoad` and before any Java code.
+- Classify the binding, then follow **`references/jni-mapping.md`** (Java-endpoint enumeration, `jni_tools.py`, `JNINativeMethod[]` reconstruction, and the **`emu_tools.py` `fake_jni` + `relocs`/`elf_file`** route when `JNI_OnLoad` is obfuscated/packed or stub tables are zero-filled). An app may use more than one:
+  - **Static JNI** — `Java_<class>_<method>[__argsig]` exports present. Use `jni_tools.py demangle` / `mangle`. First two params are `JNIEnv *env` + `jobject thiz` (or `jclass clazz`), then the Java args.
+  - **Dynamic `RegisterNatives`** — no `Java_` symbols but `JNI_OnLoad` is exported; the `{name, signature, fnPtr}` table is built at runtime, often via `env+0x6b8` on arm64 (`0x35c` arm32; `jni_tools.py envslot RegisterNatives`). If `JNI_OnLoad` hides offsets, decrypts names at runtime, or relies on zero-filled relocated tables → **pivot straight to `references/emulation.md` (`emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"relocs"`)** — do **not** hand-write a fake-JNIEnv script.
+  - **JNA** — plain C exports bound to a `com.sun.jna.Library` interface (`Native.load`/`Native.register`), no `JNIEnv*`.
 
-**Dynamic binding & SVC focus:** when static `Java_...` symbols are missing, decompile `JNI_OnLoad` to reconstruct the `RegisterNatives` table; when libc hooks fail, resolve the inline `SVC` to find the real syscall (`references/anti-analysis.md` §2).
+**Pivot rule (see `AGENTS.md` → Pivot / Escalation Matrix):** missing libc imports → `references/anti-analysis.md` §2 (`svc_tools.py`); thin/junk strings → `references/string-recovery.md` (`emu_tools.py`); self-unpacking loader (`mmap`/`mprotect`/`madvise`) → `references/emulation.md` (`svc_mode: "unpack"` + `elf_file`/`relocs`) then re-import the dumped blob into Ghidra.
 
 ### 5. Deep analysis — load the matching playbook
 - **KB first, then sweep — `→ Decision point: kb_grounding`:** before hunting RASP/anti-analysis in the `.so`, invoke the `knowledge-base` skill for the technique/protector and let its paths, imports, syscall stubs, and offsets drive where you look — don't scan imports/strings from memory and consult the KB afterward. The gate fires whenever you'd otherwise answer from your own recall (a syscall number, a decryptor shape, a protector's behavior), not just once up front.
@@ -71,7 +72,9 @@ Classify the binding first, then follow **`references/jni-mapping.md`** (Java-en
 - Native RASP routinely uses direct SVC to dodge libc hooks, so **RASP and the SVC section are one problem**.
 - Many checks are offloaded here *from* Java — **check both layers** (`java-analysis` has the Java-side RASP/anti-analysis playbooks).
 
-### 6. Report
+### 6. Merge, Synthesize & Report
+Before the checkpoint, **merge & synthesize** across `notes.md`: re-read Recovered strings, Resolved SVCs, JNI binding map, Unpacked blobs, and RASP entries together; re-classify earlier placeholder findings once downstream artifacts resolve (e.g. an `openat` SVC gains its path after string recovery; a `RegisterNatives` `fnPtr` links back to its Java caller; an unpacked blob re-enters triage), then answer the user's core question end-to-end.
+
 **`→ Decision point: findings_checkpoint`** — recap the native-layer findings and open questions, recommend the next step, and wait. If the user reports or disputes a finding: **`→ Decision point: user_finding`**. Then see *Reporting*.
 
 ## Commands
@@ -79,6 +82,8 @@ Extract just the libraries (absolute paths, into `<ws>`):
 ```bash
 unzip -l </abs/path/app.apk> "lib/*"                                   # list ABIs / libraries
 unzip -q -j </abs/path/app.apk> "lib/arm64-v8a/*.so" -d <ws>/lib/arm64-v8a/   # extract 64-bit
+# If split APK (e.g. user chose base_only / unmerged), extract from the ABI config split:
+unzip -q -j </abs/path/split_config.arm64_v8a.apk> "lib/arm64-v8a/*.so" -d <ws>/lib/arm64-v8a/
 ```
 Deterministic helpers — pure transforms / a spec-driven harness on data the engine already produced (prescribed tooling, outside `adhoc_script`):
 ```bash
@@ -92,8 +97,8 @@ Details: `references/jni-mapping.md`, `references/anti-analysis.md` §2, `refere
 
 ## Failure handling
 - **`ghidra-mcp` tools not in your registry** → run `python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor`. Installed-but-not-attached → the user **restarts** the agent; not installed → the user runs **`./install.sh`** (Homebrew on macOS, an existing Ghidra path, or download). See `mcp-lifecycle` → Just-in-time capability check. Never install or launch it mid-analysis.
-- **Ready probe errors** (connection-refused / no-instance / no-backend) → **backend not ready**, *not* "the MCP is missing". Fix: the user installs+enables the GhidraMCP plugin (Ghidra → File > Install Extensions) and starts Ghidra. `doctor` reports the plugin under `readiness.ghidra_mcp` (`needs_backend`). Report that blocker + fix and stop — don't retry in a loop.
-- **`decompiler_present: false`** → Ghidra **cannot decompile here** (the native `os/<platform>/decompile` is missing). Stop and give the fix: build the natives (`python3 .claude/skills/mcp-lifecycle/manage_mcp.py build-ghidra-natives`, needs JDK 21+ and a C++ compiler) or, on macOS, `brew install ghidra` (it builds the decompiler); re-running `./install.sh` offers both. The official download zip has **no macOS decompiler**, so downloading again won't help on a Mac. Don't fall back to a hand-built headless harness.
+- **Ready probe errors** (connection-refused / no-instance / no-backend) → **backend not ready**, *not* "the MCP is missing". Headless `ghidra-mcp` auto-starts via `.mcp-tools/ghidra-mcp-serve.sh`; inspect `.mcp-tools/ghidra-headless.log`, or re-run `./install.sh --ghidra <dir>` (requires Ghidra `12.2`, JDK `25`, Maven `3.9+`, Python `3.10+`). Report that blocker + fix and stop — don't retry in a loop.
+- **`decompiler_present: false`** → Ghidra **cannot decompile here** (the native `os/<platform>/decompile` is missing). Stop and give the fix: build the natives (`python3 .claude/skills/mcp-lifecycle/manage_mcp.py build-ghidra-natives`, needs JDK 21+ and a C++ compiler) or use a Ghidra distribution that ships the native decompiler. Don't fall back to a hand-built headless harness.
 - **"There's no xref / call-graph tool"** → it's an unloaded group, not a missing tool: `load_tool_group("xref")`.
 - **CLI triage tool missing** (`checksec`, GNU `readelf`/`nm`) → `optional_tool_install`, or skip straight to Ghidra. Never write a substitute.
 - **`lib/` empty or missing an ABI** → likely a split install; `detect` and the `split_apk_merge` decision.

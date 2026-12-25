@@ -25,12 +25,14 @@ Read with `get_android_manifest(section="application")` and `section="permission
 - `minSdkVersion` (from `get_app_info`): **< 17** → `addJavascriptInterface` is RCE-exploitable; low minSdk also weakens signature/other platform defenses.
 - Custom `<permission>` with weak `protectionLevel` (`normal`/`dangerous` instead of `signature`) guarding sensitive components.
 
-## 3. Exported components & deep links
+## 3. Exported components, deep links & Intent safety
 From `get_android_manifest(section="activities"|"services"|"receivers"|"providers")`:
 - **Exported + no/weak permission** (`android:exported="true"`, no `android:permission`) → IPC attack surface. On targetSdk ≥ 31 `exported` must be explicit; flag `true` ones.
-- **ContentProvider**: exported, `grantUriPermissions="true"`, or path-permission gaps → data leak / path traversal. Inspect the provider class (`query`/`openFile`).
+- **ContentProvider / FileProvider / Zip Slip**: exported, `grantUriPermissions="true"`, overly broad `<root-path path="."/>` in `res/xml/file_paths.xml`, or `openFile` / `ZipEntry.getName()` without `getCanonicalPath()` validation → data leak / path traversal. Inspect the provider/extractor class.
 - **Browsable deep links**: `intent-filter` with `BROWSABLE` + `<data android:scheme=... host=...>` → open-redirect / credential or token leak. Inspect the handling activity's `onCreate`/`getIntent().getData()`.
+- **PendingIntent & Intent redirection**: code-search `FLAG_MUTABLE` (or missing `FLAG_IMMUTABLE` on API 31+), `Intent.parseUri`, and forwarded extras (`startActivity(getIntent().getParcelableExtra(...))`).
 - **Task hijacking**: non-default `launchMode` (`singleTask`/`singleInstance`) or custom `taskAffinity` on exported activities.
+- **UI hardening**: note absence of `FLAG_SECURE` / `setFilterTouchesWhenObscured` on sensitive screens (matches `references/rasp.md` §8).
 
 ## 4. WebView misconfiguration
 Code-search (`search_in="code"`): `addJavascriptInterface`, `setJavaScriptEnabled`, `setAllowFileAccess`, `setAllowFileAccessFromFileURLs`, `setAllowUniversalAccessFromFileURLs`, `onReceivedSslError`, `shouldOverrideUrlLoading`.
@@ -38,9 +40,10 @@ Code-search (`search_in="code"`): `addJavascriptInterface`, `setJavaScriptEnable
 - `onReceivedSslError(...) { handler.proceed(); }` → **TLS validation disabled** (MITM). Read the method to confirm it calls `proceed()`.
 - `setAllowUniversalAccessFromFileURLs(true)` / file access on → local file exfil from loaded content.
 
-## 5. Weak crypto & insecure storage
-Code-search: `Cipher.getInstance`, `SecretKeySpec`, `IvParameterSpec`, `MessageDigest.getInstance`, `MODE_WORLD_READABLE`, `MODE_WORLD_WRITEABLE`, `getExternalStorage`, `SharedPreferences`.
+## 5. Weak crypto, broken TLS & insecure storage
+Code-search: `Cipher.getInstance`, `SecretKeySpec`, `IvParameterSpec`, `MessageDigest.getInstance`, `X509TrustManager`, `checkServerTrusted`, `HostnameVerifier`, `ALLOW_ALL_HOSTNAME_VERIFIER`, `MODE_WORLD_READABLE`, `MODE_WORLD_WRITEABLE`, `getExternalStorage`, `SharedPreferences`.
 - `Cipher.getInstance("AES/ECB...")` or `"DES"`/`"RC4"`; hardcoded `SecretKeySpec`/`IvParameterSpec` (static key/IV); MD5/SHA-1 used for integrity/auth.
+- **Broken TLS validation** (vulnerability, distinct from pinning in `references/rasp.md` §7): empty `checkServerTrusted`, `HostnameVerifier.verify` returning `true`, or `ALLOW_ALL_HOSTNAME_VERIFIER`.
 - Secrets/tokens written to `SharedPreferences`, or sensitive files on external storage (world-readable historically).
 
 ## 6. Sensitive logging, endpoints & cloud

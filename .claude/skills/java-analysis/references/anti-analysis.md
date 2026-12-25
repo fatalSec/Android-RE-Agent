@@ -19,9 +19,9 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
   - `anti_vm` / `anti_debug` / `anti_disassembly` — tells you RASP is present even before searching → cross-link `references/rasp.md`.
   - `manipulator` / `abnormal` — signs of hand-editing or odd structure.
 - **Availability (`→ Decision point: optional_tool_install`):** APKiD is a separate tool, not the jadx MCP. Check `PATH` first; if `apkid` isn't there, resolve per the Decision policy — **install** (`pip install apkid`, which pulls a DEX-enabled `yara-python`), **path** to an existing install (venv/pipx not on `PATH`), or **skip**. On skip, proceed with the manual indicators below.
-- **Interpret honestly:** APKiD is static YARA signatures — it has **false negatives** on novel or custom protectors, and a clean result does **not** mean "no protection" (per Principle 4). Treat every hit as a lead to confirm in the code, feed the detected name to the KB (`kb_search`), and record it in the case notes (`Target → Protector`).
+- **Interpret honestly:** APKiD is static YARA signatures — it has **false negatives** on novel or custom protectors, and a clean result does **not** mean "no protection" (hidden-symbols heuristic, `SKILL.md`). Treat every hit as a lead to confirm in the code, feed the detected name to the KB (`kb_search`), and record it in the case notes (`Target → Protector`).
 
-**Honest static limits:** encrypted classes and MBA often cannot be fully resolved from the DEX alone. Say so, extract what you can statically, hand native-offloaded logic to `native-analysis` (still static), and for anything that only materializes at runtime, **propose** the dynamic follow-up for the user to run (e.g. a runtime DEX dump) — this agent is static-only and does not execute it (`AGENTS.md` → Scope). Never guess the unresolved value.
+**Honest static limits:** encrypted classes and MBA often cannot be fully resolved from the DEX alone. Say so, extract what you can statically, hand native-offloaded logic to `native-analysis` (still static; it can emulate a native decryptor offline), and for anything that still needs the running app, **propose** the dynamic follow-up for the user to run (e.g. a runtime DEX dump) — this agent is static-only and does not execute it (`AGENTS.md` → Scope). Never guess the unresolved value.
 
 ---
 
@@ -61,7 +61,7 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
 - Enumerate usage: `get_xrefs_to_method(class_name=..., method_name=...)` — the call-site constants are the ciphertext/index arguments.
 
 **Recovery**
-- Reconstruct the algorithm + key/table and decode the constants from the xref list to recover plain-text (this is how hidden `"su"`, `"frida"`, C2 URLs resurface). Reimplement the routine offline if the volume is large. Note `[I]` if you inferred rather than confirmed a value.
+- Reconstruct the algorithm + key/table and decode the constants from the xref list to recover plain-text (this is how hidden `"su"`, `"frida"`, C2 URLs resurface). Writing a standalone decoder script for large volume is **`→ Decision point: adhoc_script`** (locked — ask first). If the decryptor lives in a `.so`, **`→ Pivot:`** `native-analysis/references/string-recovery.md` + `native-analysis/references/emulation.md` (`emu_tools.py`). Note `[I]` if you inferred rather than confirmed a value.
 - Watch for decoded values that are **class or method names** (e.g. `"android.telephony.TelephonyManager"`, `"getMethod"`): those feed reflective calls — hand them to §3 to reconstruct the hidden API. The same decryptor usually serves both plain strings and reflection targets.
 
 **KB cross-check:** `kb_search("string decryption <packer>")`, `kb_search("XOR string decryptor")`.
@@ -88,7 +88,7 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
 - Flag reflective wrappers around `Runtime.exec`/`ProcessBuilder`, telephony, `System.getProperty`, and crypto.
 
 **Zero-hits case — reflection-on-reflection (the case the user flagged).** If code-search for the reflection APIs returns little on an app that is clearly obfuscated, the API names themselves are likely decrypted and dispatched through a single generic bridge. Then:
-- Don't conclude "no reflection" (Principle 4). The reliable anchor collapses to the invoke sink: smali-search `Ljava/lang/reflect/Method;->invoke` / `Ljava/lang/reflect/Constructor;->newInstance` — those references can't be hidden.
+- Don't conclude "no reflection" (hidden-symbols heuristic, `SKILL.md`). The reliable anchor collapses to the invoke sink: smali-search `Ljava/lang/reflect/Method;->invoke` / `Ljava/lang/reflect/Constructor;->newInstance` — those references can't be hidden.
 - Find the central reflective dispatcher (a method taking a `String`/`Object[]` and calling `invoke`), then `get_xrefs_to_method` it to enumerate every reflective call; the decrypted strings passed in are both the class and the method names — decode them via §2.
 - The decryptor is the master key: once decoded, every `dec(const)` argument across all reflection sites resolves at once.
 

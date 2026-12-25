@@ -28,6 +28,10 @@ WORKSPACE_ROOT = Path(os.environ.get("ANDRE_HOME") or Path(__file__).resolve().p
 MCP_TOOLS_DIR = WORKSPACE_ROOT / ".mcp-tools"
 JADX_DIR = MCP_TOOLS_DIR / "jadx-headless"
 GHIDRA_DIR = MCP_TOOLS_DIR / "ghidra-mcp"
+DEFAULT_GHIDRA_BRIDGE_VENV = MCP_TOOLS_DIR / "ghidra-mcp-bridge" / ".venv"
+GHIDRA_WRAPPER = MCP_TOOLS_DIR / "ghidra-mcp-serve.sh"
+GHIDRA_LOG = MCP_TOOLS_DIR / "ghidra-headless.log"
+VENV_CONF = MCP_TOOLS_DIR / "venv.conf"  # persists chosen/reused venv paths + ownership flags
 CLAUDE_MCP_JSON = WORKSPACE_ROOT / ".mcp.json"
 OPENCODE_JSON = WORKSPACE_ROOT / "opencode.json"
 
@@ -40,7 +44,6 @@ JADX_REPO = "1013503897/jadx-headless-mcp"
 JADX_FALLBACK_VERSION = "0.7.1"
 
 GHIDRA_REPO = "bethington/ghidra-mcp"
-GHIDRA_FALLBACK_VERSION = "7.0.0"
 
 # llm-re-wiki is a USER-SCOPED, machine-wide knowledge base that ships its own
 # multi-agent registrar. We delegate to it instead of re-implementing registration.
@@ -243,86 +246,75 @@ def _find_python_310_plus() -> str | None:
     return None
 
 
-def _ghidra_bridge_wheel_url() -> str | None:
-    """Latest ghidra-mcp bridge wheel from the GitHub releases API (not a hardcoded tag)."""
-    api = f"https://api.github.com/repos/{GHIDRA_REPO}/releases/latest"
-    try:
-        req = urllib.request.Request(api, headers={"User-Agent": "re-agent-mcp-installer"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        for asset in data.get("assets", []):
-            if asset["name"].endswith(".whl"):
-                return asset["browser_download_url"]
-    except Exception as exc:
-        log(f"GitHub API lookup for the ghidra-mcp wheel failed ({exc}).")
-    return None
+def _read_conf(path: Path) -> dict[str, str]:
+    """Read simple KEY=VALUE config file written by install.sh."""
+    out: dict[str, str] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def get_ghidra_bridge_venv() -> tuple[Path, bool]:
+    """Return (bridge_venv_path, owned_by_installer). Defaults to .mcp-tools/ghidra-mcp-bridge/.venv (owned)."""
+    cfg = _read_conf(VENV_CONF)
+    raw = cfg.get("GHIDRA_BRIDGE_VENV")
+    if raw:
+        owned = cfg.get("GHIDRA_BRIDGE_VENV_OWNED", "0") == "1"
+        return Path(raw).expanduser(), owned
+    return DEFAULT_GHIDRA_BRIDGE_VENV, True
+
+
+def ghidra_headless_status() -> dict:
+    """Check the headless ghidra-mcp artifacts built by install.sh."""
+    jars = sorted(str(p) for p in (GHIDRA_DIR / "target").glob("GhidraMCP-*.jar")) if (GHIDRA_DIR / "target").is_dir() else []
+    bridge_venv, bridge_owned = get_ghidra_bridge_venv()
+    bridge_bin = bridge_venv / "bin" / "bridge-mcp-ghidra"
+    bridge_present = bridge_bin.is_file()
+    wrapper_present = GHIDRA_WRAPPER.is_file() and os.access(GHIDRA_WRAPPER, os.X_OK)
+    installed = bool(jars) and bridge_present and wrapper_present
+    missing = []
+    if not jars:
+        missing.append("headless server JAR (target/GhidraMCP-*.jar)")
+    if not bridge_present:
+        missing.append(f"bridge binary ({bridge_bin})")
+    if not wrapper_present:
+        missing.append(f"executable launcher ({GHIDRA_WRAPPER})")
+    return {
+        "installed": installed,
+        "server_jars": jars,
+        "bridge_venv": str(bridge_venv),
+        "bridge_venv_owned": bridge_owned,
+        "bridge_binary": str(bridge_bin) if bridge_present else None,
+        "launcher": str(GHIDRA_WRAPPER) if wrapper_present else None,
+        "log": str(GHIDRA_LOG),
+        "missing": missing,
+        "note": None if installed else (
+            f"Headless ghidra-mcp incomplete (missing: {', '.join(missing)}). "
+            "Run ./install.sh --ghidra <dir> to build it (requires Ghidra 12.2, JDK 25, Maven 3.9+, Python 3.10+)."
+        ),
+    }
 
 
 def install_ghidra() -> bool:
-    """Install + register the ghidra-mcp bridge. Non-fatal: returns False (never raises)
-    on failure, so a broken bridge install can't crash setup."""
-    GHIDRA_DIR.mkdir(parents=True, exist_ok=True)
+    """Register the built headless ghidra-mcp launcher.
 
-    # 1. Already on PATH?
-    system_bridge = shutil.which("bridge-mcp-ghidra")
-    if system_bridge:
-        log(f"Found system bridge-mcp-ghidra at {system_bridge}")
-        register_configs("ghidra-mcp", system_bridge, [])
-        test_mcp_stdio("ghidra-mcp")
-        return True
-
-    # 2. The bridge needs Python >= 3.10 — never build the venv with an older one.
-    py = _find_python_310_plus()
-    if not py:
-        log("[!] ghidra-mcp bridge needs Python 3.10+, none found. Install one (e.g. "
-            "`brew install python@3.12`), then re-run install.sh --ghidra <dir>. Skipping the bridge.")
+    The headless server JAR, bridge venv, and ghidra-mcp-serve.sh wrapper are built
+    once by install.sh (requires Ghidra 12.2, JDK 25, Maven 3.9+, Python 3.10+). This
+    command only (re-)registers that launcher so update.sh stays idempotent and never
+    overwrites it with a legacy bare bridge-mcp-ghidra entry.
+    """
+    st = ghidra_headless_status()
+    if not st["installed"]:
+        log("[!] " + (st["note"] or "Headless ghidra-mcp is not built yet."))
         return False
 
-    venv_dir = GHIDRA_DIR / "venv"
-    venv_py = venv_dir / "bin" / "python"
-    # Recreate the venv if missing or built with < 3.10 (the failure you hit).
-    ok310 = False
-    if venv_py.exists():
-        try:
-            ok310 = subprocess.run([str(venv_py), "-c", "import sys;print(sys.version_info[:2] >= (3,10))"],
-                                   capture_output=True, text=True, timeout=10).stdout.strip() == "True"
-        except Exception:
-            ok310 = False
-    if not ok310:
-        shutil.rmtree(venv_dir, ignore_errors=True)
-        log(f"Creating venv with {py} ...")
-        if subprocess.run([py, "-m", "venv", str(venv_dir)]).returncode != 0:
-            log("[!] Could not create the venv. Skipping ghidra-mcp bridge.")
-            return False
-
-    pip_bin = venv_dir / "bin" / "pip"
-    bridge_bin = venv_dir / "bin" / "bridge-mcp-ghidra"
-    subprocess.run([str(pip_bin), "install", "--upgrade", "pip"], capture_output=True)  # old pip can't resolve modern deps
-
-    if not bridge_bin.exists():
-        installed = False
-        wheel = _ghidra_bridge_wheel_url()
-        if wheel:
-            log(f"Installing ghidra-mcp bridge wheel: {wheel}")
-            installed = subprocess.run([str(pip_bin), "install", "--upgrade", wheel],
-                                       capture_output=True, text=True).returncode == 0
-        if not installed:
-            log("Wheel unavailable; trying git install ...")
-            r = subprocess.run([str(pip_bin), "install", f"git+https://github.com/{GHIDRA_REPO}.git"],
-                               capture_output=True, text=True)
-            installed = r.returncode == 0
-            if not installed:
-                tail = (r.stderr or r.stdout).strip()
-                log("[!] ghidra-mcp bridge install failed:\n    " + tail[-800:].replace("\n", "\n    "))
-
-    if not bridge_bin.exists():
-        log("[!] bridge-mcp-ghidra not present after install — skipping registration. "
-            "Fix Python/deps (needs 3.10+) and re-run install.sh --ghidra <dir>.")
-        return False
-
-    register_configs("ghidra-mcp", str(bridge_bin.resolve()), [])
-    log("Registered ghidra-mcp bridge in Claude Code and OpenCode.")
-    test_mcp_stdio("ghidra-mcp")
+    register_configs("ghidra-mcp", str(GHIDRA_WRAPPER.resolve()), [])
+    log(f"Registered headless ghidra-mcp launcher: {GHIDRA_WRAPPER}")
     return True
 
 
@@ -388,10 +380,11 @@ def download_ghidra(dest_dir: str | None = None) -> str | None:
     st = ghidra_decompiler_status(str(ghidra_dir))
     log(f"Ghidra installed at {ghidra_dir}  (decompiler_present={st.get('decompiler_present')}).")
     if not st.get("decompiler_present"):
-        log(f"[!] The official zip has no prebuilt decompiler for {st.get('platform')}. Build it "
-            f"(`manage_mcp.py build-ghidra-natives`) or, on macOS, use `brew install ghidra`.")
-    log("Note: running Ghidra needs a JDK 21+. The ghidra-mcp plugin must still be installed into "
-        "<ghidra>/Ghidra/Extensions and enabled in the CodeBrowser (doctor reports it).")
+        log(f"[!] This Ghidra build has no native decompiler for {st.get('platform')}. Build it "
+            f"(`manage_mcp.py build-ghidra-natives`, JDK 21+ & a C++ compiler) or use a Ghidra "
+            f"distribution that ships it.")
+    log("Note: the native engine runs HEADLESS — install.sh builds ghidra-mcp against this Ghidra and "
+        "auto-starts the server via .mcp-tools/ghidra-mcp-serve.sh. No GUI, extension, or plugin is needed.")
     return str(ghidra_dir)
 
 
@@ -465,8 +458,12 @@ def register_configs(server_name: str, command: str, args: list[str]) -> None:
     if USE_GLOBAL:
         if shutil.which("claude"):
             subprocess.run(["claude", "mcp", "remove", "-s", "user", server_name], capture_output=True)
-            subprocess.run(["claude", "mcp", "add", server_name, "-s", "user", "--", command, *args], capture_output=True)
-            log("Registered with `claude mcp` CLI (user scope).")
+            rc = subprocess.run(["claude", "mcp", "add", server_name, "-s", "user", "--", command, *args],
+                                capture_output=True, text=True)
+            if rc.returncode == 0:
+                log("Registered with `claude mcp` CLI (user scope).")
+            else:
+                log(f"[!] `claude mcp add` (user scope) failed: {(rc.stderr or rc.stdout).strip()[:200]}")
         else:
             log("Claude Code CLI not found — skipped Claude user-scope registration.")
     else:
@@ -504,27 +501,27 @@ def register_configs(server_name: str, command: str, args: list[str]) -> None:
 
 
 def check_status(server_name: str) -> None:
-    """Non-destructive status check outputting JSON."""
+    """Non-destructive status check outputting JSON (checks both project and user scope)."""
     if server_name == "llm-re-wiki":
         wiki("status")
         return
-    claude_cfg = load_json(CLAUDE_MCP_JSON, {"mcpServers": {}})
-    opencode_cfg = load_json(OPENCODE_JSON, {"mcp": {}})
-
-    in_claude = server_name in claude_cfg.get("mcpServers", {})
-    in_opencode = server_name in opencode_cfg.get("mcp", {})
+    reg = _registered(server_name)
+    registered = _mcp_registered(reg)
 
     binary_exists = False
     if server_name == "jadx-headless":
         binary_exists = (JADX_DIR / "jadx-headless-mcp-all.jar").exists()
     elif server_name in ("ghidra-mcp", "ghidra-headless"):
-        venv_bridge = GHIDRA_DIR / "venv" / "bin" / "bridge-mcp-ghidra"
-        binary_exists = venv_bridge.exists() or (shutil.which("bridge-mcp-ghidra") is not None)
+        binary_exists = ghidra_headless_status()["installed"]
     else:
-        binary_exists = in_claude or in_opencode
+        binary_exists = registered
 
-    installed = (in_claude or in_opencode) and binary_exists
-    print(json.dumps({"server": server_name, "installed": installed}, indent=2))
+    print(json.dumps({
+        "server": server_name,
+        "installed": registered and binary_exists,
+        "binary_exists": binary_exists,
+        "registered": reg,
+    }, indent=2))
 
 
 def test_mcp_stdio(server_name: str, timeout: float = 45.0, cmd: list[str] | None = None) -> bool:
@@ -681,9 +678,21 @@ def uninstall_mcp(server_name: str, purge_files: bool = False) -> None:
         if server_name == "jadx-headless" and JADX_DIR.exists():
             shutil.rmtree(JADX_DIR)
             log(f"Purged directory: {JADX_DIR}")
-        elif server_name in ("ghidra-mcp", "ghidra-headless") and GHIDRA_DIR.exists():
-            shutil.rmtree(GHIDRA_DIR)
-            log(f"Purged directory: {GHIDRA_DIR}")
+        elif server_name in ("ghidra-mcp", "ghidra-headless"):
+            bridge_venv, bridge_owned = get_ghidra_bridge_venv()
+            targets: list[Path] = [GHIDRA_DIR, GHIDRA_WRAPPER, GHIDRA_LOG, GHIDRA_CONF]
+            if bridge_owned:
+                # Only remove the venv if install.sh created it — never delete a user-reused venv!
+                targets.append(bridge_venv.parent if bridge_venv == DEFAULT_GHIDRA_BRIDGE_VENV else bridge_venv)
+            elif bridge_venv.exists():
+                log(f"Kept user-owned/reused bridge venv: {bridge_venv}")
+            for target in targets:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                    log(f"Purged directory: {target}")
+                elif target.exists():
+                    target.unlink()
+                    log(f"Purged file: {target}")
 
     if not removed_any:
         log(f"Server '{server_name}' was not found in active configs.")
@@ -694,13 +703,35 @@ def uninstall_mcp(server_name: str, purge_files: bool = False) -> None:
 def list_installed() -> None:
     claude_cfg = load_json(CLAUDE_MCP_JSON, {"mcpServers": {}})
     opencode_cfg = load_json(OPENCODE_JSON, {"mcp": {}})
-    print("\n=== Claude Code (.mcp.json) ===")
+    opencode_global = load_json(OPENCODE_GLOBAL_JSON, {"mcp": {}})
+
+    print("\n=== Claude Code (.mcp.json, project scope) ===")
     for k, v in claude_cfg.get("mcpServers", {}).items():
         print(f"  - {k}: {v.get('command')} {' '.join(v.get('args', []))}")
-    print("\n=== OpenCode (opencode.json) ===")
-    for k, v in opencode_cfg.get("mcp", {}).items():
-        cmd = " ".join(v.get("command", []))
-        print(f"  - {k} (enabled={v.get('enabled', True)}): {cmd}\n")
+
+    print("\n=== Claude Code (user scope probe) ===")
+    for k in ("jadx-headless", "ghidra-mcp", "llm-re-wiki"):
+        if _registered(k).get("claude_user"):
+            print(f"  - {k}: registered")
+
+    print("\n=== OpenCode (opencode.json, project scope) ===")
+    for k, v in (opencode_cfg.get("mcp", {}) or {}).items():
+        if isinstance(v, dict) and k != "servers":
+            cmd = " ".join(v.get("command", []))
+            print(f"  - {k} (enabled={v.get('enabled', True)}): {cmd}")
+
+    print(f"\n=== OpenCode ({OPENCODE_GLOBAL_JSON}, global scope) ===")
+    gmcp = opencode_global.get("mcp", {}) or {}
+    for k, v in gmcp.items():
+        if k == "servers" and isinstance(v, dict):
+            for sk, sv in v.items():
+                if isinstance(sv, dict):
+                    cmd = " ".join(sv.get("command", []))
+                    print(f"  - {sk} (enabled={sv.get('enabled', True)}): {cmd}")
+        elif isinstance(v, dict):
+            cmd = " ".join(v.get("command", []))
+            print(f"  - {k} (enabled={v.get('enabled', True)}): {cmd}")
+    print()
 
 
 def _registered(server_name: str) -> dict:
@@ -723,33 +754,6 @@ def _registered(server_name: str) -> dict:
         "claude_user": claude_user,
         "opencode_project": _oc_has(opencode_cfg),
         "opencode_global": _oc_has(opencode_global),
-    }
-
-
-def ghidra_plugin_status(ghidra_dir: str | None) -> dict:
-    """Is a ghidra-mcp plugin/extension installed? Looks in the install dir
-    (<ghidra>/Ghidra/Extensions/Ghidra) and in Ghidra's per-user settings dirs, where
-    File > Install Extensions puts it (macOS ~/Library/ghidra/<ver>/Extensions,
-    Linux ~/.config/ghidra/<ver>/Extensions, older ~/.ghidra/.<ver>/Extensions)."""
-    if not ghidra_dir:
-        return {"present": False, "note": "No Ghidra path set."}
-    home = Path.home()
-    dirs = [Path(ghidra_dir).expanduser() / "Ghidra" / "Extensions" / "Ghidra"]
-    for pattern in ("Library/ghidra/*/Extensions", ".config/ghidra/*/Extensions", ".ghidra/.ghidra_*/Extensions"):
-        dirs += sorted(home.glob(pattern))
-    searched, hits = [], []
-    for ext in dirs:
-        if not ext.is_dir():
-            continue
-        searched.append(str(ext))
-        hits += [str(p) for p in ext.iterdir() if p.is_dir() and "mcp" in p.name.lower()]
-    return {
-        "searched": searched or [str(dirs[0])],
-        "present": bool(hits),
-        "matches": hits,
-        "note": None if hits else (
-            "No ghidra-mcp extension found. Install it in Ghidra (File > Install Extensions) and enable it "
-            "in the CodeBrowser — the bridge needs a running Ghidra with this plugin to connect."),
     }
 
 
@@ -784,7 +788,8 @@ def _find_jdk(min_major: int = 21) -> str | None:
 def build_ghidra_natives(ghidra_dir: str | None = None) -> bool:
     """Build Ghidra's native components (decompiler etc.) for this platform with the
     bundled Gradle wrapper: `<ghidra>/support/gradle/gradlew buildNatives`. Needs a
-    JDK 21+ and a C/C++ toolchain. Non-fatal: returns True only if the decompiler is
+    JDK 21+ and a C/C++ toolchain (note: building headless ghidra-mcp v7.1.0 itself
+    via install.sh requires JDK 25). Non-fatal: returns True only if the decompiler is
     present afterwards."""
     gdir = ghidra_dir or get_ghidra_dir()
     if not gdir or not Path(gdir).expanduser().is_dir():
@@ -904,37 +909,38 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
         "note": "If registered but its tools aren't in your registry → not attached → restart. Attached ⇒ ready (no backend).",
     }
 
-    # ghidra-mcp (bridge server + SEPARATE backend: running Ghidra with the GhidraMCP plugin)
+    # ghidra-mcp (headless server JAR + bridge venv + ghidra-mcp-serve.sh auto-start launcher)
     g_reg = _mcp_registered(ghidra)
-    gd, pl = ghidra.get("ghidra", {}), ghidra.get("plugin", {})
+    gd, hd = ghidra.get("ghidra", {}), ghidra.get("headless", {})
     decomp = gd.get("decompiler_present")
-    plug = pl.get("present")
-    if not ghidra.get("bridge_installed"):
-        g_state, blk, fix = "not_installed", "ghidra-mcp bridge not installed", "run install.sh (Ghidra + bridge)"
+    if not hd.get("installed"):
+        g_state = "not_installed"
+        blk = hd.get("note") or "headless ghidra-mcp not built"
+        fix = "run ./install.sh --ghidra <dir> (requires Ghidra 12.2, JDK 25, Maven 3.9+, Python 3.10+)"
     elif not g_reg:
-        g_state, blk, fix = "not_registered", "ghidra-mcp bridge not registered", "run install.sh, then restart"
+        g_state = "not_registered"
+        blk = "headless ghidra-mcp artifacts exist but launcher is not registered"
+        fix = "run `manage_mcp.py install ghidra-mcp --global` (or ./install.sh --ghidra <dir>), then restart"
     elif decomp is False:
         g_state = "degraded"
         blk = f"Ghidra at {gd.get('ghidra_dir')} has no decompiler for {gd.get('platform')} — native .so analysis cannot run"
-        fix = "build it (manage_mcp.py build-ghidra-natives) or, on macOS, `brew install ghidra`; the official zip has no macOS decompiler"
-    elif plug is False:
-        g_state = "needs_backend"
-        blk = ("the bridge is installed/registered and the MCP SERVER will connect, but its BACKEND is absent: "
-               "the GhidraMCP plugin isn't installed in Ghidra, so every ghidra-mcp tool CALL fails. "
-               "'connected' in OpenCode only means the bridge launched, not that it can do work.")
-        fix = "install the GhidraMCP plugin into Ghidra (File > Install Extensions), enable it, and start Ghidra; then the bridge can connect"
+        fix = "build it (manage_mcp.py build-ghidra-natives) or use a Ghidra distribution that ships the native decompiler"
     else:
         g_state, blk, fix = "backend_unverified", None, None
     out["ghidra_mcp"] = {
-        "kind": "mcp", "installed": ghidra.get("bridge_installed"), "registered": g_reg,
+        "kind": "mcp", "installed": hd.get("installed"), "registered": g_reg,
         "attached": "ask-agent (its tool registry)", "backend_required": True,
-        "backend": {"ghidra_dir": gd.get("ghidra_dir"), "decompiler_present": decomp,
-                    "plugin_installed": plug, "ghidra_running_and_reachable": "ask-agent (call a ghidra-mcp tool)"},
+        "backend": {
+            "mode": "headless",
+            "ghidra_dir": gd.get("ghidra_dir"),
+            "decompiler_present": decomp,
+            "launcher": hd.get("launcher"),
+            "log": hd.get("log"),
+            "server_reachable": "ask-agent (auto-starts via ghidra-mcp-serve.sh; probe with a ghidra-mcp tool)",
+        },
         "state": g_state, "blocker": blk, "fix": fix,
-        "note": ("Readiness has TWO parts: (1) the bridge server attaches to the agent; (2) its backend — a RUNNING "
-                 "Ghidra with the GhidraMCP plugin and this platform's decompiler — must be reachable. The agent "
-                 "confirms (2) by calling a ghidra-mcp tool; a connection/no-instance error = backend not ready, "
-                 "NOT 'the MCP is missing'."),
+        "note": ("Headless mode: ghidra-mcp-serve.sh auto-starts the headless Ghidra server on first use "
+                 "(no GUI or plugin needed). On connection errors, check .mcp-tools/ghidra-headless.log."),
     }
 
     # llm-re-wiki (optional; attaches only if its venv can import mcp)
@@ -993,17 +999,26 @@ def doctor() -> None:
     jadx = {"installed": (JADX_DIR / "jadx-headless-mcp-all.jar").exists(), **_registered("jadx-headless")}
 
     gdir = get_ghidra_dir()
-    bridge = (GHIDRA_DIR / "venv" / "bin" / "bridge-mcp-ghidra").exists() or bool(shutil.which("bridge-mcp-ghidra"))
-    ghidra = {"bridge_installed": bridge, **_registered("ghidra-mcp"),
-              "ghidra": ghidra_decompiler_status(gdir), "plugin": ghidra_plugin_status(gdir)}
+    hs = ghidra_headless_status()
+    ghidra = {"bridge_installed": bool(hs["bridge_binary"]), **_registered("ghidra-mcp"),
+              "ghidra": ghidra_decompiler_status(gdir), "headless": hs}
 
-    solvers = {}
+    cfg = _read_conf(VENV_CONF)
+    tools_venv = cfg.get("TOOLS_VENV")
+    tools_py = str(Path(tools_venv).expanduser() / "bin" / "python") if tools_venv else None
+    solver_py = tools_py if (tools_py and Path(tools_py).is_file()) else sys.executable
+    solvers = {"python": solver_py}
     for mod in ("unicorn", "z3"):
         try:
-            subprocess.run([sys.executable, "-c", f"import {mod}"], capture_output=True, timeout=20, check=True)
+            subprocess.run([solver_py, "-c", f"import {mod}"], capture_output=True, timeout=20, check=True)
             solvers[mod] = True
         except Exception:
             solvers[mod] = False
+    apkid_bin = shutil.which("apkid")
+    if not apkid_bin and tools_venv:
+        cand = Path(tools_venv).expanduser() / "bin" / "apkid"
+        if cand.is_file():
+            apkid_bin = str(cand)
 
     kb = _wiki_status_report()
     conf_dir = _ghidra_dir_from_conf()
@@ -1021,8 +1036,9 @@ def doctor() -> None:
         "jadx_headless": jadx,
         "ghidra_mcp": ghidra,
         "llm_re_wiki": kb,
-        "apkid": {"installed": bool(shutil.which("apkid"))},
+        "apkid": {"installed": bool(apkid_bin), "path": apkid_bin},
         "native_solvers": solvers,
+        "venvs": cfg or None,
     }
     if env_dir and conf_dir and os.path.abspath(os.path.expanduser(env_dir)) != os.path.abspath(os.path.expanduser(conf_dir)):
         report["ghidra_mcp"]["path_warning"] = (
@@ -1093,7 +1109,7 @@ def main() -> None:
         if args.server == "jadx-headless":
             install_jadx(args.from_source, args.max_ram_pct, args.timeout_ms)
         elif args.server == "ghidra-mcp":
-            install_ghidra()
+            sys.exit(0 if install_ghidra() else 1)
     elif args.action == "test":
         sys.exit(0 if test_mcp_stdio(args.server) else 1)
     elif args.action == "uninstall":

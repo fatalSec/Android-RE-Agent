@@ -141,7 +141,8 @@ Exported Activities/Services/Receivers/Providers, custom URL schemes, `networkSe
 List each with its **Location** + **Evidence** in the §4 format (even if `info` severity).
 
 ## 7. Unresolved & dynamic follow-ups (static boundary)
-This agent is **static-only**. The items here could not be resolved from the binary alone;
+This agent is **static-only**. The items here could not be resolved from the binary,
+including by offline Unicorn emulation (say if that was tried, or why it wasn't feasible);
 each is a **proposal for you to run**, not something the agent performed (AGENTS.md -> Scope):
 - `<what is unresolved>` — why static analysis stops here, and the concrete dynamic step
   (e.g. dump runtime-decrypted `.text`/DEX, confirm a syscall number live). Mark `[U]`.
@@ -152,7 +153,7 @@ each is a **proposal for you to run**, not something the agent performed (AGENTS
   · output SHA-256 `<hash>` · verified `<yes/no>`  — **never record the password.**
 
 ## 9. Appendix
-- **Evidence index:** `E1 → evidence/E1.txt` — `<tool + args>` → `F<n>` · `E2 → inline` · …
+- **Evidence index:** `E1 → evidence/E1.txt` — `<tool + args>` → `F<n>` · `E2 → inline` · `E3 → evidence/emu-E3.json + evidence/emu-E3-out.json` (Unicorn spec + result) · …
 - **Artifact hashes:** APK, each analyzed `.so`, any rebuilt APK.
 - **Decision log:** copied from `notes.md` (scope, workspace, signing, any asked/auto HITL decisions).
 - **Provenance key:** `[V]` secondary source · `[I]` inferred · `[U]` unverified · `[VS]` version-specific · `[X]` contradicted · `[AI Synthesis]` model knowledge · `[User]` reported by the user, unconfirmed · no marker = tool-confirmed.

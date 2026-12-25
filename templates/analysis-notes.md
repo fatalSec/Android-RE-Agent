@@ -46,7 +46,19 @@ templates/analysis-report.md.
 - F<n> <encrypted strings / reflection / MBA / opaque predicate / packed classes> — `location`, <algorithm/key/notes> [provenance]
 
 ### Native (.so)
-- F<n> `lib/arm64-v8a/<name>.so` — <JNI_OnLoad / RegisterNatives table / SVC syscall> at Ghidra `0x…` · r2 `0x…` → <meaning> [provenance]
+- F<n> `lib/arm64-v8a/<name>.so` — <JNI_OnLoad / `.init_array` constructor / SVC syscall> at Ghidra `0x…` · r2 `0x…` → <meaning> [provenance]
+
+### JNI binding map
+<!-- Java native method ↔ native implementation. One row per binding; fill fn_ptr once fake_jni/emulation resolves it. -->
+- `Class#nativeMethod(sig)` → <static Java_… | RegisterNatives | JNA> → `lib/<abi>/x.so` fn_ptr Ghidra `0x…` · r2 `0x…` [provenance]
+
+### Resolved SVCs
+<!-- direct syscalls (no libc import). Number → name via svc_tools.py; args/target filled after string recovery. -->
+- `svc` @ `lib/<abi>/x.so` Ghidra `0x…` · r2 `0x…` → nr <n> (`<name>`) → <args/target/meaning> [provenance]
+
+### Unpacked blobs
+<!-- regions decrypted at runtime (emu_tools.py svc_mode=unpack) and dumped for re-import into Ghidra. -->
+- <src range> → `evidence/<id>.bin` (emu spec `evidence/<id>.json`) → re-imported: <yes/no> → <what it contained>
 
 ### Attack surface
 - Exported components, custom schemes, `networkSecurityConfig`, `debuggable`, bundled assets of interest.
@@ -69,6 +81,7 @@ templates/analysis-report.md.
      Keep the tool + exact args/query VERBATIM. -->
 - E1 — `jadx-headless get_method_smali(class=…, method=…)` → F<n> → evidence/E1.txt
 - E2 — `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")` → F<n> → inline
+- E3 — `emu_tools.py run --spec evidence/emu-E3.json` → F<n> → evidence/emu-E3.json + evidence/emu-E3-out.json
 
 ## Open questions / next steps
 - [ ] <e.g. dump decrypted DEX at runtime (Frida) — classes not present statically>

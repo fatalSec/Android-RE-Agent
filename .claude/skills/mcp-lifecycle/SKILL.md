@@ -6,14 +6,14 @@ description: Preflight (doctor), status, self-tests, and the low-level install/r
 # MCP Lifecycle Manager (`mcp-lifecycle`)
 
 Preflight and lifecycle for the MCP engines and the optional KB, via `manage_mcp.py`. Installs happen **once, out of the analysis session**, because a newly registered MCP only attaches to a *new* agent session:
-- **`./install.sh`** (in the agent home, `~/.android-re-agent`) — the user runs it in a terminal. It registers the engines at **user scope**; asks for Ghidra (**`brew install ghidra`** on macOS — recommended, it builds the decompiler — an **existing path**, or **download** the official zip); checks it has this platform's decompiler (offering a native build / Homebrew / continue if not); and **offers** the optional KB. Then the user restarts the agent. Heavy prerequisites (JDK, Android SDK) are checked-and-instructed, never auto-installed.
-- **`manage_mcp.py doctor`** — the agent's **preflight**: a JSON snapshot of on-disk/config state, including the Ghidra decompiler + plugin and the KB's Python version / `mcp` importability. It can't see session attach — that's the agent's own registry.
+- **`./install.sh`** (in the agent home, `~/.android-re-agent`) — the user runs it in a terminal. It registers the engines at **user scope**; builds **headless `ghidra-mcp`** (`v7.1.0`, Ghidra `12.2`, JDK `25`, Maven `3.9+`, Python `3.10+`) with an auto-start launcher (`.mcp-tools/ghidra-mcp-serve.sh`); checks the Ghidra native decompiler; and **offers** the optional KB. Then the user restarts the agent. Heavy prerequisites (JDK, Android SDK) are checked-and-instructed, never auto-installed.
+- **`manage_mcp.py doctor`** — the agent's **preflight**: a JSON snapshot of on-disk/config state, including the Ghidra decompiler, headless `ghidra-mcp` JAR/bridge/launcher status, and the KB's Python version / `mcp` importability. It can't see session attach — that's the agent's own registry.
 - **`./uninstall.sh`** — unregisters the engines (menu: keep the home, or complete wipe; `--kb` to unregister the KB). It never deletes the user's Ghidra, APKs, target workspaces/notes, or KB vault.
 
 ## Guardrails (hard rules)
 - **Provisioning is `install.sh`, never a mid-analysis action.** The agent doesn't install/register/uninstall engines during a session; it points the user at `./install.sh` + a restart. The low-level `install` / `uninstall` / `wiki add|remove` / `download-ghidra` ops below are what those scripts call — the agent runs them **only on the user's explicit request**, never as a mid-analysis reflex.
 - **Verify after installing.** After installing an engine, run the `test` action to verify the stdio handshake and report the discovered tools.
-- **Four readiness layers — never collapse them** (full model: `AGENTS.md` → Readiness model): **installed** (on disk) → **registered** (in MCP config) → **attached** (tools in your live session — only the agent sees this; a fresh register attaches only after a restart) → **ready** (can do work). For most engines attached ⇒ ready. For **`ghidra-mcp`** it does **not**: attached means only the bridge *server* launched ("connected" in OpenCode), which still needs its backend (a running Ghidra + GhidraMCP plugin + this platform's decompiler). Report a backend/decompiler problem as exactly that, never as "the MCP is missing".
+- **Four readiness layers — never collapse them** (full model: `AGENTS.md` → Readiness model): **installed** (on disk) → **registered** (in MCP config) → **attached** (tools in your live session — only the agent sees this; a fresh register attaches only after a restart) → **ready** (can do work). For most engines attached ⇒ ready. For **`ghidra-mcp`** it does **not**: attached means only the bridge/launcher launched ("connected" in OpenCode), which auto-starts the headless Ghidra server on first use (no GUI or plugin). Report a headless-server/decompiler problem as exactly that (check `.mcp-tools/ghidra-headless.log`), never as "the MCP is missing".
 - **Relay `doctor` verbatim.** `doctor` emits a per-capability `readiness` verdict (`state` + `blocker` + `fix`); relay its `blocker`/`fix` as written rather than guessing.
 - **The preflight is a gate, not a warning** (`AGENTS.md` preflight). If an *engine* the task needs is missing/not attached, stop and report the blocker + fix first — don't silently start the parts that happen to work. A reduced CLI-only pass is offered as a user choice, never the default.
 - **The KB is optional.** Its absence never blocks analysis and never gates anything. Mention it once as an add-on (`./install.sh`), then proceed without it.
@@ -23,7 +23,7 @@ Preflight and lifecycle for the MCP engines and the optional KB, via `manage_mcp
 | Server | Role | Registered at | Lifecycle owner |
 | :--- | :--- | :--- | :--- |
 | `jadx-headless` | Java/Smali engine (JAR under `<home>/.mcp-tools/`) | **user scope** (Claude `-s user`; OpenCode `mcp.servers`) | `manage_mcp.py install … --global` (driven by `install.sh`) |
-| `ghidra-mcp` | Native engine — Python bridge to a running Ghidra | **user scope** | `manage_mcp.py install ghidra-mcp --global`; Ghidra itself via `set-ghidra` / `download-ghidra` |
+| `ghidra-mcp` | Native engine — headless server JAR + Python bridge via `.mcp-tools/ghidra-mcp-serve.sh` | **user scope** | Built by `install.sh`; re-registered by `manage_mcp.py install ghidra-mcp --global`; Ghidra path via `set-ghidra` |
 | `llm-re-wiki` | **Optional, read-only** knowledge base (machine-wide) | **user scope** | its **own** registrar `~/.llm-re-wiki/.kb/mcp/register.py` — we **delegate**, never duplicate |
 
 ## Workflow — just-in-time capability check (not upfront)
@@ -49,9 +49,9 @@ python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor
   python3 .claude/skills/mcp-lifecycle/manage_mcp.py download-ghidra                  # or: fetch the official zip (no macOS decompiler)
   python3 .claude/skills/mcp-lifecycle/manage_mcp.py build-ghidra-natives             # build the decompiler for this platform (JDK 21+, C++ compiler)
   # macOS alternative: brew install ghidra  →  set-ghidra "$(brew --prefix ghidra)/libexec"
-  python3 .claude/skills/mcp-lifecycle/manage_mcp.py install ghidra-mcp --global      # the Python bridge (needs Python 3.10+)
+  python3 .claude/skills/mcp-lifecycle/manage_mcp.py install ghidra-mcp --global      # re-registers the built headless launcher
   ```
-  The bridge connects to a **running** Ghidra with the ghidra-mcp plugin in `<ghidra>/Ghidra/Extensions/` (`doctor` reports the plugin).
+  The launcher (`.mcp-tools/ghidra-mcp-serve.sh`) auto-starts the headless Ghidra server on first use (logs: `.mcp-tools/ghidra-headless.log`); no GUI or plugin is needed.
 - **Verify:**
   ```bash
   python3 .claude/skills/mcp-lifecycle/manage_mcp.py test <jadx-headless|ghidra-mcp>
@@ -91,7 +91,7 @@ python3 .claude/skills/mcp-lifecycle/manage_mcp.py uninstall <jadx-headless|ghid
 - **`not_installed`** → the user runs **`./install.sh`** (it prompts for Ghidra and the optional KB; `--ghidra <dir>` / `--kb-path <dir>` skip the prompts), then restarts.
 - **`not_registered`** → the engine is present but not in MCP config; the user re-runs `./install.sh`, then restarts.
 - **`needs_restart`** (installed+registered but not attached) → the user **restarts** (`/mcp` in Claude Code; `opencode -c`), then continue.
-- **`needs_backend`** (`ghidra-mcp` only) → the bridge will attach/"connect" but its backend is absent: the GhidraMCP plugin isn't installed/running in Ghidra, so every `ghidra-mcp` call fails. *This is not "the MCP is missing".* The user installs+enables the plugin (Ghidra → File > Install Extensions) and starts Ghidra. Confirm with a live `list_instances` probe once attached (`native-analysis` §3).
-- **`degraded`** (`ghidra-mcp` only) → Ghidra is present but `decompiler_present: false`, so it can't decompile here. The user builds its natives (`manage_mcp.py build-ghidra-natives`) or, on macOS, switches to `brew install ghidra` — re-running `./install.sh` offers both. A fresh download doesn't help on macOS (no macOS decompiler in the official zip). Do **not** hand-roll a headless/`analyzeHeadless` workaround.
+- **`backend_unverified` / live probe fails** (`ghidra-mcp` only) → the headless server launcher is installed/registered, but the server failed to respond. *This is not "the MCP is missing".* Inspect `.mcp-tools/ghidra-headless.log` (the launcher also tails it on startup timeout), or re-run `./install.sh --ghidra <dir>` if the build/version is mismatched. Confirm with a live `list_instances` / `check_tools` probe once attached (`native-analysis` §3).
+- **`degraded`** (`ghidra-mcp` only) → Ghidra is present but `decompiler_present: false`, so it can't decompile here. The user builds its natives (`manage_mcp.py build-ghidra-natives`, JDK 21+ and a C++ compiler) or switches to a Ghidra distribution that ships this platform's native decompiler. Do **not** hand-roll a headless/`analyzeHeadless` workaround.
 - **KB registered but `mcp_importable: false`** → its server can't start (old Python); it shows as "failed" in the agent. The user re-runs `./install.sh` (it rebuilds the KB venv on Python 3.10+ and only registers a server that starts). Proceed without the KB meanwhile — it's optional.
 - **KB state `empty`** → registered and its server starts, but it holds 0 articles. Surface it once as a provisioning gap (re-populate the checkout, or `./install.sh --kb-path <populated-dir>`), then proceed KB-less.

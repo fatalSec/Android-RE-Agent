@@ -17,7 +17,7 @@ Or from a local checkout:
 ./install.sh --kb-path /path/to/llm-re-wiki   # register an existing llm-re-wiki checkout
 ./install.sh --dir /custom/home -y            # choose the home, non-interactive
 ```
-`install.sh` puts the toolkit in `~/.android-re-agent` and registers the MCP **engines at user scope** (so they attach in any project). For Ghidra it offers **`brew install ghidra`** on macOS (recommended — it builds the native decompiler), an **existing install** (path), or a **download** of the official zip, then checks that the decompiler exists for your platform. The official zip has no macOS decompiler, so on a Mac without Homebrew it offers to build the natives (JDK 21+ and a C++ compiler) or to continue without decompiling. The final summary reports the decompiler and GhidraMCP-plugin status. It also **offers** the optional `llm-re-wiki` KB. It's idempotent and generic (detects OS/arch, no sudo); JDK and Android SDK are checked and instructed, not auto-installed.
+`install.sh` puts the toolkit in `~/.android-re-agent` and registers the MCP **engines at user scope** (so they attach in any project). For native analysis it builds **headless `ghidra-mcp`** (`bethington/ghidra-mcp` `v7.1.0`, targeting Ghidra `12.2`, JDK `25`, Maven `3.9+`, Python `3.10+`) once from source and installs a launcher (`.mcp-tools/ghidra-mcp-serve.sh`) that auto-starts the headless server on first use — no GUI, no extension/plugin. It also checks that the Ghidra native decompiler exists for your platform and **offers** the optional `llm-re-wiki` KB. It's idempotent and generic (detects OS/arch, no sudo); JDK and Android SDK are checked and instructed, not auto-installed.
 
 **Restart your agent after installing** (so the MCPs attach), then run the agent by opening your CLI inside the home — like LLM-RE-WIKI, there's no global `/agent` entry:
 ```bash
@@ -38,13 +38,13 @@ What the agent checks before analysis — also runnable any time:
 ```bash
 python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor
 ```
-It reports the toolchain, the engines' registration, whether Ghidra has its platform decompiler and the ghidra-mcp **plugin** in `Extensions/`, and the KB's Python version / whether its server can start. If an engine the task needs is missing, the agent stops and tells you the fix (restart, or re-run `install.sh`) instead of starting a partial analysis. Whether an MCP is *attached* to a live session is visible only inside the agent.
+It reports the toolchain, the engines' registration, whether Ghidra has its platform decompiler, whether the headless `ghidra-mcp` server JAR/bridge/launcher are built, and the KB's Python version / whether its server can start. If an engine the task needs is missing, the agent stops and tells you the fix (restart, or re-run `install.sh`) instead of starting a partial analysis. Whether an MCP is *attached* to a live session is visible only inside the agent.
 
 ## Architecture
 - **[AGENTS.md](AGENTS.md)** — operating rules and skill routing; the single source of truth. OpenCode loads it automatically when started inside the agent home, and `CLAUDE.md` imports it for Claude Code — no separate agent-definition files.
 - **MCP servers** (all user-scoped):
   - `jadx-headless` — Java/Dalvik decompilation & smali (JAR under `~/.android-re-agent/.mcp-tools/`).
-  - `ghidra-mcp` — native `.so` analysis via a Python bridge to a **running** Ghidra with the ghidra-mcp plugin.
+  - `ghidra-mcp` — native `.so` analysis via the headless `ghidra-mcp` server + Python bridge (auto-started by `.mcp-tools/ghidra-mcp-serve.sh`; no GUI or plugin).
   - `llm-re-wiki` — **optional, read-only** reverse-engineering knowledge base ([fatalSec/LLM-RE-WIKI](https://github.com/fatalSec/LLM-RE-WIKI)). When registered, the agent queries it to ground and cross-check findings; without it, the agent works normally.
 - **Skills** (`.claude/skills/`):
   | Skill | Purpose |
@@ -86,11 +86,12 @@ The KB is a cross-check, not an oracle: the agent keeps its provenance markers (
 ## Prerequisites
 | Tool | Needed for | Install (macOS) |
 | :--- | :--- | :--- |
-| **JDK 17+** (`java`, `keytool`) | jadx-headless, APK signing (Ghidra needs **JDK 21+**) | `brew install openjdk@21` |
+| **JDK 17+** (`java`, `keytool`) | jadx-headless, APK signing (**JDK 25** to build headless `ghidra-mcp` `v7.1.0`; JDK 21+ for Ghidra natives) | `brew install openjdk@25` |
+| **Maven 3.9+** | building headless `ghidra-mcp` once from source | `brew install maven` |
 | **Python 3.10+** | ghidra-mcp bridge, KB server | `brew install python@3.12` |
 | **apktool** | unpack / rebuild resources & smali | `brew install apktool` |
 | **Android SDK build-tools** (`zipalign`, `apksigner`) | align & sign APKs | Android Studio SDK Manager, or `brew install --cask android-commandlinetools` |
-| **Ghidra** + GhidraMCP plugin | native `.so` analysis | `install.sh` (`brew install ghidra` on macOS, existing path, or download + native build); install the plugin via Ghidra's File > Install Extensions |
+| **Ghidra 12.2** | native `.so` analysis (headless `ghidra-mcp`) | install Ghidra 12.2 (with native decompiler), then `./install.sh --ghidra <dir>` |
 | **APKiD** (optional) | packer/obfuscator fingerprinting | `pip install apkid` (the agent asks before using it) |
 
 The toolchain check looks for `zipalign`/`apksigner` on `PATH`, Homebrew, and standard Android SDK locations (`$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk`):

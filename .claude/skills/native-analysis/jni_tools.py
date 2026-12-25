@@ -92,36 +92,54 @@ def _unescape(s: str) -> str:
 
 
 def demangle(symbol: str) -> dict:
-    """Java_ export symbol -> {class, method, arg_types?, ambiguous?}.
+    """Java_ export symbol -> {class, method, arg_types?, ambiguous?, candidates?}.
 
     The method/signature split "__" is located by validating the tail as a JNI arg list,
-    which makes the common cases deterministic. Names whose underscores sit against the
-    boundary are the known-ambiguous case — flagged, to be resolved against the jadx class list.
+    which makes the common cases deterministic. If multiple "__" boundaries parse cleanly
+    as JNI arg lists (possible when names contain underscores against the boundary), all
+    candidates are returned and `ambiguous: true` is set so the caller cross-checks jadx.
     """
     if not symbol.startswith("Java_"):
         raise ValueError("not a static-JNI export (no 'Java_' prefix) — likely RegisterNatives or JNA")
     body = symbol[len("Java_"):]
 
-    name_part, arg_types = body, None
+    splits: list[tuple[str, list[str]]] = []
     p = body.find("__")
     while p != -1:
         tail = body[p + 2:]
         try:
-            arg_types = parse_field_descriptors(_unescape(tail))
-            name_part = body[:p]
-            break
+            args = parse_field_descriptors(_unescape(tail))
+            splits.append((body[:p], args))
         except ValueError:
-            p = body.find("__", p + 1)
+            pass
+        p = body.find("__", p + 1)
+
+    if splits:
+        name_part, arg_types = splits[0]
+    else:
+        name_part, arg_types = body, None
 
     path = _unescape(name_part)          # e.g. com/example/Foo/method
     if "/" not in path:
         raise ValueError(f"cannot split class/method in {symbol!r}")
     cls, method = path.rsplit("/", 1)
-    res = {"symbol": symbol, "class": cls.replace("/", "."), "method": method}
+    res: dict = {"symbol": symbol, "class": cls.replace("/", "."), "method": method}
     if arg_types is not None:
         res["arg_types"] = arg_types
-        res["note"] = ("arg types from the overload long-name; the return type is not encoded in a JNI "
-                       "symbol — confirm the full signature against the jadx `native` declaration")
+        if len(splits) > 1:
+            res["ambiguous"] = True
+            cands = []
+            for np_, at_ in splits:
+                pth = _unescape(np_)
+                if "/" in pth:
+                    cc, mm = pth.rsplit("/", 1)
+                    cands.append({"class": cc.replace("/", "."), "method": mm, "arg_types": at_})
+            res["candidates"] = cands
+            res["note"] = ("multiple '__' boundaries parse as valid JNI arg lists — confirm the real "
+                           "class/method/args against the jadx `native` declaration")
+        else:
+            res["note"] = ("arg types from the overload long-name; the return type is not encoded in a JNI "
+                           "symbol — confirm the full signature against the jadx `native` declaration")
     else:
         res["note"] = ("short-form symbol: no signature encoded — read arg/return types from the jadx "
                        "`native` declaration, and confirm this class exists there")
@@ -182,12 +200,30 @@ def parse_method_descriptor(d: str) -> dict:
 # / index*4 (arm32) from jni.h, or kb_search("JNIEnv function table offsets").
 # ---------------------------------------------------------------------------
 
+# Verified against JDK jni.h (struct JNINativeInterface_ / struct JNIInvokeInterface_).
 ENV_SLOTS = {
+    "DefineClass": 5,
     "FindClass": 6,
+    "ExceptionClear": 17,
+    "NewGlobalRef": 21,
+    "GetObjectClass": 31,
     "GetMethodID": 33,
+    "GetFieldID": 94,
     "GetStaticMethodID": 113,
+    "GetStaticFieldID": 144,
+    "NewStringUTF": 167,
+    "GetStringUTFChars": 169,
     "RegisterNatives": 215,
     "UnregisterNatives": 216,
+    "ExceptionCheck": 228,
+}
+
+VM_SLOTS = {
+    "DestroyJavaVM": 3,
+    "AttachCurrentThread": 4,
+    "DetachCurrentThread": 5,
+    "GetEnv": 6,
+    "AttachCurrentThreadAsDaemon": 7,
 }
 
 
@@ -242,9 +278,16 @@ def _selftest() -> int:
         except ValueError:
             pass
 
-    # env slots
+    # env slots (verified against JDK jni.h)
     assert envslot("RegisterNatives")["arm64_offset"] == "0x6b8"
     assert envslot("0x6b8")["name"] == "RegisterNatives"
+    assert envslot("GetStringUTFChars")["arm64_offset"] == "0x548"
+    assert envslot("FindClass")["arm32_offset"] == "0x18"
+    assert not demangle("Java_a_b_C_f__ILjava_lang_String_2").get("ambiguous")
+    assert demangle("Java_a_b_C_f__I")["arg_types"] == ["int"]
+    # Multiple valid '__' boundaries flag ambiguous=True with candidates
+    amb = demangle("Java_a_b_C_f__Ljava_x__Ly_2")
+    assert amb.get("ambiguous") is True and len(amb.get("candidates", [])) == 2, amb
     print("selftest OK")
     return 0
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# ANDROID-RE-AGENT — One-Line Installer & Bootstrapper
+# ANDROID-RE-AGENT — One-Line Installer & Bootstrapper (macOS / Linux, bash 3.2+)
 # Installs the agent toolkit to a home dir and registers the MCP engines at user
-# scope. Run the agent by opening your CLI inside the home dir (cd <home> && opencode).
-# (Conventions consistent with the LLM-RE-WIKI installer.)
+# scope. Asks explicitly for every user-owned choice (install home, Ghidra path,
+# venv reuse vs new venv path, KB, optional Python tools).
 #
 #   curl -fsSL https://raw.githubusercontent.com/fatalSec/Android-RE-Agent/main/install.sh | bash
 # ==============================================================================
@@ -16,10 +16,17 @@ if [ -t 1 ]; then
 else BOLD=""; GREEN=""; BLUE=""; YELLOW=""; RED=""; CYAN=""; DIM=""; RESET=""; fi
 
 REPO_URL="${ANDRE_REPO:-https://github.com/fatalSec/Android-RE-Agent.git}"
-SRC="$(cd -P "$(dirname "${BASH_SOURCE[0]:-$0}")" >/dev/null 2>&1 && pwd 2>/dev/null || echo "")"
+# When piped via `curl | bash`, BASH_SOURCE[0] is empty — never mistake cwd for a checkout.
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SRC="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd 2>/dev/null || echo "")"
+else
+    SRC=""
+fi
 PY="$(command -v python3 || command -v python || true)"
 DEFAULT_DIR="${ANDRE_HOME:-$HOME/.android-re-agent}"
 ARG_DIR=""; ARG_GHIDRA="${GHIDRA_INSTALL_DIR:-}"; KB_PATH=""; ARG_YES=0
+ARG_BRIDGE_VENV=""; ARG_KB_VENV=""; ARG_TOOLS_VENV=""
+GHIDRA_MCP_GHIDRA_VER="12.2"                           # version GHIDRA_MCP_REF is built against
 
 step() { printf "\n%b==> %s%b\n" "$BOLD" "$1" "$RESET"; }
 ok()   { printf "  %b[✓]%b %s\n" "$GREEN" "$RESET" "$1"; }
@@ -27,22 +34,171 @@ warn() { printf "  %b[!]%b %s\n" "$YELLOW" "$RESET" "$1"; }
 err()  { printf "%b[X] %s%b\n" "$RED" "$1" "$RESET" >&2; }
 info() { printf "  %b[-]%b %s\n" "$DIM" "$RESET" "$1"; }
 
-prompt_user() {  # prompt, default — reads /dev/tty when piped (curl | bash)
+have_tty() { [ -t 0 ] || [ -e /dev/tty ]; }
+
+prompt_user() {  # prompt, default — reads /dev/tty when piped (curl | bash); EOF-safe under set -e
     local a=""
-    if [ -t 0 ]; then read -r -p "$1" a
-    elif [ -e /dev/tty ]; then read -r -p "$1" a < /dev/tty
+    if [ -t 0 ]; then read -r -p "$1" a || true
+    elif [ -e /dev/tty ]; then read -r -p "$1" a < /dev/tty || true
     else a="$2"; fi
     echo "${a:-$2}"
 }
 
+abs_path() {
+    "$PY" -c 'import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$1"
+}
+
+refresh_path() {
+    local d
+    for d in /opt/homebrew/bin /usr/local/bin; do
+        [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+    done
+    export PATH
+    hash -r 2>/dev/null || true
+}
+
 find_py310() {
     local p c v
-    for p in python3.13 python3.12 python3.11 python3.10 python3; do
-        c="$(command -v "$p" 2>/dev/null)" || continue
-        v="$("$c" -c 'import sys;print(1 if sys.version_info[:2]>=(3,10) else 0)' 2>/dev/null)"
+    for p in python3.13 python3.12 python3.11 python3.10 python3 \
+             /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 \
+             /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.10 \
+             /usr/local/bin/python3.12 /usr/local/bin/python3.11; do
+        if [ -x "$p" ]; then c="$p"
+        else c="$(command -v "$p" 2>/dev/null)" || continue; fi
+        v="$("$c" -c 'import sys;print(1 if sys.version_info[:2]>=(3,10) else 0)' 2>/dev/null || echo 0)"
         [ "$v" = "1" ] && { echo "$c"; return; }
     done
     echo ""
+}
+
+check_venv_support() {  # python_bin -> 0 if `venv` + `ensurepip` work
+    "$1" -c 'import venv, ensurepip' >/dev/null 2>&1
+}
+
+py_is_ge() {  # python_bin  maj  min -> 0 if >= maj.min
+    "$1" -c "import sys; sys.exit(0 if sys.version_info[:2] >= ($2, $3) else 1)" >/dev/null 2>&1
+}
+
+venv_conf_set() {  # key value  (persisted in $MCP_TOOLS/venv.conf)
+    local k="$1" v="$2" conf="$MCP_TOOLS/venv.conf" tmp
+    mkdir -p "$MCP_TOOLS"
+    tmp="$conf.tmp.$$"
+    if [ -f "$conf" ]; then
+        grep -v "^${k}=" "$conf" > "$tmp" || true
+    else
+        : > "$tmp"
+    fi
+    printf '%s=%s\n' "$k" "$v" >> "$tmp"
+    mv "$tmp" "$conf"
+}
+
+# Interactive venv selector: lets the user REUSE an existing venv or choose WHERE to create a new one.
+# Sets global globals: CHOSEN_VENV (abs path), CHOSEN_VENV_OWNED (1=created by us, 0=reused/external)
+choose_venv() {  # label  default_path  explicit_arg  py_bin
+    local label="$1" default_path="$2" explicit_arg="$3" py_bin="$4"
+    local mode="" vp=""
+    CHOSEN_VENV=""; CHOSEN_VENV_OWNED=0
+
+    if [ -n "$explicit_arg" ]; then
+        vp="$(abs_path "$explicit_arg")"
+        if [ -x "$vp/bin/python" ]; then
+            if ! py_is_ge "$vp/bin/python" 3 10; then
+                err "$label venv at $vp is older than Python 3.10."
+                return 1
+            fi
+            CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=0
+            ok "Reusing existing $label venv: $vp"
+            return 0
+        fi
+        CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=1
+        info "Will create $label venv at: $vp"
+    elif [ "$ARG_YES" -eq 1 ] || ! have_tty; then
+        vp="$(abs_path "$default_path")"
+        if [ -x "$vp/bin/python" ] && py_is_ge "$vp/bin/python" 3 10; then
+            CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=0
+            ok "Reusing existing default $label venv (non-interactive): $vp"
+            return 0
+        fi
+        CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=1
+        info "Using default $label venv (non-interactive): $CHOSEN_VENV"
+    else
+        echo ""
+        echo "  $label Python virtual environment (requires Python 3.10+):"
+        echo "    1) Create a new venv (choose path; default: $default_path)"
+        echo "    2) Reuse an existing venv"
+        mode="$(prompt_user "  Choice [1/2, default: 1]: " "1")"
+
+        if [ "$mode" = "2" ]; then
+            while true; do
+                vp="$(prompt_user "  Path to existing venv (Enter to cancel & create default): " "")"
+                if [ -z "$vp" ]; then
+                    CHOSEN_VENV="$(abs_path "$default_path")"; CHOSEN_VENV_OWNED=1
+                    info "Will create new $label venv at: $CHOSEN_VENV"
+                    break
+                fi
+                vp="$(abs_path "$vp")"
+                if [ ! -x "$vp/bin/python" ]; then
+                    warn "No executable $vp/bin/python found. Try again or press Enter."
+                    continue
+                fi
+                if ! py_is_ge "$vp/bin/python" 3 10; then
+                    warn "Venv $vp is $("$vp/bin/python" -V 2>&1) — needs Python 3.10+."
+                    continue
+                fi
+                CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=0
+                ok "Reusing existing $label venv: $vp ($("$vp/bin/python" -V 2>&1))"
+                return 0
+            done
+        else
+            vp="$(prompt_user "  Path for new $label venv [$default_path]: " "$default_path")"
+            vp="$(abs_path "$vp")"
+            if [ -e "$vp" ]; then
+                if [ -x "$vp/bin/python" ] && py_is_ge "$vp/bin/python" 3 10; then
+                    case "$(prompt_user "  $vp already exists as a valid Python 3.10+ venv. Reuse it [r] or recreate it [w] or cancel [c]? [r/w/c, default r]: " "r")" in
+                        w|W)
+                            rm -rf "$vp"
+                            CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=1
+                            info "Will recreate $label venv at: $vp"
+                            ;;
+                        c|C)
+                            warn "Skipped $label venv setup."
+                            return 1
+                            ;;
+                        *)
+                            CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=0
+                            ok "Reusing existing $label venv: $vp"
+                            return 0
+                            ;;
+                    esac
+                else
+                    case "$(prompt_user "  $vp already exists and is not a valid Python 3.10+ venv. Replace it? [y/N]: " "N")" in
+                        y|Y|yes|YES)
+                            rm -rf "$vp"
+                            CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=1
+                            ;;
+                        *)
+                            warn "Kept $vp; skipped $label venv setup."
+                            return 1
+                            ;;
+                    esac
+                fi
+            else
+                CHOSEN_VENV="$vp"; CHOSEN_VENV_OWNED=1
+            fi
+        fi
+    fi
+
+    if [ "$CHOSEN_VENV_OWNED" -eq 1 ]; then
+        if ! check_venv_support "$py_bin"; then
+            warn "$py_bin is missing venv/ensurepip (e.g. install python3-venv on Debian/Ubuntu)."
+            offer_install "python3-venv" "$(pkg_hint pyvenv)" || { err "Cannot create venv without python3-venv."; return 1; }
+            check_venv_support "$py_bin" || { err "$py_bin still cannot create venvs."; return 1; }
+        fi
+        mkdir -p "$(dirname "$CHOSEN_VENV")"
+        "$py_bin" -m venv "$CHOSEN_VENV" || { err "Failed to create venv at $CHOSEN_VENV"; return 1; }
+        ok "Created $label venv: $CHOSEN_VENV"
+    fi
+    return 0
 }
 
 show_banner() {
@@ -67,11 +223,14 @@ Usage: ./install.sh [options]
    or: curl -fsSL https://raw.githubusercontent.com/fatalSec/Android-RE-Agent/main/install.sh | bash -s -- [options]
 
 Options:
-  --dir <path>     Install home (default: ~/.android-re-agent; or \$ANDRE_HOME)
-  --ghidra <dir>   Your existing Ghidra ${GHIDRA_MCP_GHIDRA_VER:-12.2} install (used headless; never downloaded)
-  --kb-path <dir>  Register an existing llm-re-wiki checkout
-  -y, --yes        Non-interactive (accept defaults)
-  -h, --help       Show this help
+  --dir <path>          Install home (default: ~/.android-re-agent; or \$ANDRE_HOME)
+  --ghidra <dir>        Your existing Ghidra ${GHIDRA_MCP_GHIDRA_VER} install (used headless; never downloaded)
+  --bridge-venv <path>  Reuse an existing Python 3.10+ venv or create the ghidra-mcp bridge venv here
+  --kb-path <dir>       Register an existing llm-re-wiki checkout
+  --kb-venv <path>      Reuse an existing Python 3.10+ venv or create the KB venv here
+  --tools-venv <path>   Reuse or create a venv for optional Python tools (unicorn, z3-solver, apkid)
+  -y, --yes             Non-interactive (accept defaults)
+  -h, --help            Show this help
 
 The native engine (ghidra-mcp) runs HEADLESS — no GUI, no plugin, no manual
 Ghidra start. It is built once from source, so it needs: Ghidra 12.2, JDK 25,
@@ -84,7 +243,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --dir) ARG_DIR="$2"; shift 2 ;;
         --ghidra) ARG_GHIDRA="$2"; shift 2 ;;
+        --bridge-venv) ARG_BRIDGE_VENV="$2"; shift 2 ;;
         --kb-path) KB_PATH="$2"; shift 2 ;;
+        --kb-venv) ARG_KB_VENV="$2"; shift 2 ;;
+        --tools-venv) ARG_TOOLS_VENV="$2"; shift 2 ;;
         -y|--yes) ARG_YES=1; shift ;;
         -h|--help) show_help ;;
         *) err "Unknown option: $1"; show_help ;;
@@ -96,9 +258,23 @@ show_banner
 # Step 1: Prerequisites -------------------------------------------------------
 step "Checking prerequisites"
 [ -n "$PY" ] || { err "python3 is required but not installed."; exit 1; }
-ok "Python: $(command -v "$PY" 2>/dev/null || echo "$PY")"
+ok "Python: $(command -v "$PY" 2>/dev/null || echo "$PY") ($("$PY" -V 2>&1))"
 command -v git >/dev/null 2>&1 && ok "git: $(git --version | head -n1)" || { err "git is required."; exit 1; }
-command -v opencode >/dev/null 2>&1 && ok "OpenCode detected" || info "OpenCode not found (install it to run the agent)"
+command -v curl >/dev/null 2>&1 && ok "curl detected" || info "curl not found (recommended for headless health checks and KB download)"
+if command -v java >/dev/null 2>&1; then
+    JVER="$(java -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -1)"
+    if [ -n "$JVER" ] && [ "$JVER" -ge 17 ] 2>/dev/null; then
+        ok "Java: $(java -version 2>&1 | head -n1)"
+    else
+        warn "Java ${JVER:-?} found, but jadx-headless needs JDK 17+ (and headless ghidra-mcp build needs JDK 25)."
+    fi
+else
+    warn "java not found — jadx-headless requires JDK 17+, and building headless ghidra-mcp requires JDK 25."
+fi
+FOUND_CLI=0
+command -v opencode >/dev/null 2>&1 && { ok "OpenCode detected"; FOUND_CLI=1; }
+command -v claude >/dev/null 2>&1 && { ok "Claude Code detected"; FOUND_CLI=1; }
+[ "$FOUND_CLI" -eq 0 ] && warn "Neither 'opencode' nor 'claude' found on PATH (install one to register/run the agent)."
 
 # Step 2: Target home ---------------------------------------------------------
 IS_CHECKOUT=0
@@ -109,9 +285,10 @@ if [ -z "$TARGET_DIR" ]; then
     if [ "$ARG_YES" -eq 1 ]; then TARGET_DIR="$DEFAULT_DIR"
     else TARGET_DIR="$(prompt_user "Install home [$DEFAULT_DIR]: " "$DEFAULT_DIR")"; fi
 fi
-TARGET_DIR="$("$PY" -c "import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))" "$TARGET_DIR")"
+TARGET_DIR="$(abs_path "$TARGET_DIR")"
 export ANDRE_HOME="$TARGET_DIR"
 MGR="$TARGET_DIR/.claude/skills/mcp-lifecycle/manage_mcp.py"
+MCP_TOOLS="$TARGET_DIR/.mcp-tools"
 printf "\n%bInstall home:%b %b%s%b\n" "$BOLD" "$RESET" "$CYAN" "$TARGET_DIR" "$RESET"
 
 # Step 3: Get the toolkit into the home (copy from checkout, else clone) ------
@@ -143,37 +320,30 @@ chmod +x "$TARGET_DIR"/*.sh 2>/dev/null || true
 
 # Step 4: Register MCP engines at user scope ---------------------------------
 step "Installing jadx-headless MCP (user scope)"
-"$PY" "$MGR" install jadx-headless --global || warn "jadx-headless install reported an error."
+"$PY" "$MGR" install jadx-headless --global || warn "jadx-headless install reported an error (ensure JDK 17+ is installed)."
 
 step "Ghidra headless MCP (native engine)"
-# bethington/ghidra-mcp in HEADLESS mode: a standalone server (no GUI, no plugin, no
-# manual Ghidra start) + the MCP bridge. A small launcher auto-starts the server, then
-# runs the bridge. Generic (no OS/brew specifics); builds once; skips with a fix if a
-# build prerequisite is absent (no GUI fallback).
+# bethington/ghidra-mcp in HEADLESS mode: standalone server + MCP bridge.
 GHIDRA_MCP_REPO="${ANDRE_GHIDRA_MCP_REPO:-https://github.com/bethington/ghidra-mcp.git}"
 GHIDRA_MCP_REF="${ANDRE_GHIDRA_MCP_REF:-v7.1.0}"       # pinned; targets Ghidra 12.2 / JDK 25
-GHIDRA_MCP_GHIDRA_VER="12.2"                           # version GHIDRA_MCP_REF is built against
 GHIDRA_MCP_PORT="${GHIDRA_MCP_PORT:-8089}"
-MCP_TOOLS="$TARGET_DIR/.mcp-tools"
 GMC_DIR="$MCP_TOOLS/ghidra-mcp"                        # clone + built headless jar
-GMC_VENV="$MCP_TOOLS/ghidra-mcp-bridge/.venv"          # bridge venv (bridge-mcp-ghidra)
-GMC_WRAP="$MCP_TOOLS/ghidra-mcp-serve.sh"             # MCP launcher (server + bridge)
+DEFAULT_GMC_VENV="$MCP_TOOLS/ghidra-mcp-bridge/.venv"  # default bridge venv
+GMC_WRAP="$MCP_TOOLS/ghidra-mcp-serve.sh"              # MCP launcher (server + bridge)
 GHIDRA_PATH=""
 
-ghidra_root_of() {  # path (a dir, or a ghidraRun/ghidra launcher) -> the Ghidra install ROOT, else ""
+ghidra_root_of() {
     local c="$1" r d i=0
     [ -n "$c" ] || { echo ""; return; }
-    # If it's a launcher/symlink, resolve one hop and start from its directory.
     if [ -L "$c" ]; then r="$(readlink "$c" 2>/dev/null)"; case "$r" in /*) c="$r";; ?*) c="$(cd "$(dirname "$c")" 2>/dev/null && cd "$(dirname "$r")" 2>/dev/null && pwd)/$(basename "$r")";; esac; fi
     [ -d "$c" ] && d="$c" || d="$(dirname "$c")"
-    # Walk up a few levels looking for the Ghidra install marker.
     while [ "$i" -lt 6 ] && [ -n "$d" ] && [ "$d" != "/" ]; do
         [ -f "$d/Ghidra/application.properties" ] && { echo "$d"; return; }
         d="$(dirname "$d")"; i=$((i+1))
     done
     echo ""
 }
-ghidra_detect() {  # echo a real Ghidra install ROOT, generically, else nothing
+ghidra_detect() {
     local c p
     command -v brew >/dev/null 2>&1 && { p="$(ghidra_root_of "$(brew --prefix ghidra 2>/dev/null)/libexec")"; [ -n "$p" ] && { echo "$p"; return; }; }
     for c in "$(command -v ghidraRun 2>/dev/null)" "$(command -v ghidra 2>/dev/null)"; do
@@ -183,7 +353,7 @@ ghidra_detect() {  # echo a real Ghidra install ROOT, generically, else nothing
     [ -n "$p" ] && [ -f "$p/Ghidra/application.properties" ] && { echo "$p"; return; }
     echo ""
 }
-find_jdk_ge() {  # major — echo a JAVA_HOME whose java major >= $1, searching common locations
+find_jdk_ge() {
     local want="$1" h major cands=""
     cands="$JAVA_HOME"
     command -v java >/dev/null 2>&1 && cands="$cands
@@ -204,8 +374,18 @@ $h"; done
         major="$("$h/bin/java" -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -1)"
         [ -n "$major" ] && [ "$major" -ge "$want" ] 2>/dev/null && { echo "$h"; break; }
     done
+    return 0   # never fail the pipeline — a missing JDK is handled by the caller (offer_install), not set -e
 }
-pkg_hint() {  # tool -> an install command for this platform, or empty
+
+# A venv living under the toolkit's own .mcp-tools/ is installer-owned regardless of reuse,
+# so a later uninstall will clean it. Venvs the user points elsewhere stay owned=0 (never deleted).
+owned_by_location() {  # venv_path  current_owned_flag
+    case "$1" in
+        "$MCP_TOOLS"/*) echo 1 ;;
+        *) echo "$2" ;;
+    esac
+}
+pkg_hint() {
     local t="$1" b=""
     command -v brew >/dev/null 2>&1 && b=brew
     command -v apt-get >/dev/null 2>&1 && b=apt
@@ -221,27 +401,28 @@ pkg_hint() {  # tool -> an install command for this platform, or empty
         maven:dnf)    echo "sudo dnf install -y maven" ;;
         maven:pacman) echo "sudo pacman -S --needed --noconfirm maven" ;;
         py310:brew)   echo "brew install python@3.12" ;;
-        py310:apt)    echo "sudo apt-get update && sudo apt-get install -y python3 python3-venv" ;;
-        py310:dnf)    echo "sudo dnf install -y python3" ;;
-        py310:pacman) echo "sudo pacman -S --needed --noconfirm python" ;;
+        py310:apt)    echo "sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip" ;;
+        py310:dnf)    echo "sudo dnf install -y python3 python3-pip" ;;
+        py310:pacman) echo "sudo pacman -S --needed --noconfirm python python-pip" ;;
+        pyvenv:apt)   echo "sudo apt-get update && sudo apt-get install -y python3-venv" ;;
         *) echo "" ;;
     esac
 }
-offer_install() {  # label  install_cmd  -> 0 if it ran OK, 1 if skipped/failed
+offer_install() {
     local label="$1" cmd="$2"
     if [ -z "$cmd" ]; then warn "$label is missing and no auto-install is known for this platform — install it, then re-run."; return 1; fi
-    if [ "$ARG_YES" -eq 1 ]; then warn "$label missing. Install it, then re-run:  $cmd"; return 1; fi
+    if [ "$ARG_YES" -eq 1 ] || ! have_tty; then warn "$label missing. Install it, then re-run:  $cmd"; return 1; fi
     case "$(prompt_user "$label missing — install it now with '$cmd'? [Y/n] (n = do it yourself): " "Y")" in
         n|N|no|NO) info "Install it yourself, then re-run $TARGET_DIR/install.sh:  $cmd"; return 1 ;;
-        *) info "Running: $cmd"; if eval "$cmd"; then ok "$label installed."; return 0; else warn "Install failed — run it manually:  $cmd"; return 1; fi ;;
+        *) info "Running: $cmd"; if eval "$cmd"; then refresh_path; ok "$label installed."; return 0; else warn "Install failed — run it manually:  $cmd"; return 1; fi ;;
     esac
 }
-write_ghidra_wrapper() {  # jdk_home  jar  ghidra_home
+write_ghidra_wrapper() {  # jdk_home  jar  ghidra_home  bridge_venv
     cat > "$GMC_WRAP" <<EOF
 #!/usr/bin/env bash
 # Auto-start the headless Ghidra MCP server (no GUI), then exec the MCP bridge on stdio.
 GH="$3"; JAR="$2"; JAVA="$1/bin/java"; PORT="$GHIDRA_MCP_PORT"
-VENV="$GMC_VENV"; LOG="$MCP_TOOLS/ghidra-headless.log"
+VENV="$4"; LOG="$MCP_TOOLS/ghidra-headless.log"
 URL="http://127.0.0.1:\$PORT"; export GHIDRA_MCP_URL="\$URL"
 start_server() {
     local CP="\$JAR" d j
@@ -253,47 +434,56 @@ if command -v curl >/dev/null 2>&1; then
     if ! curl -sf "\$URL/check_connection" >/dev/null 2>&1; then
         start_server; i=0; while [ \$i -lt 90 ]; do curl -sf "\$URL/check_connection" >/dev/null 2>&1 && break; sleep 1; i=\$((i+1)); done
     fi
+    if ! curl -sf "\$URL/check_connection" >/dev/null 2>&1; then
+        echo "[ghidra-mcp-serve] ERROR: headless Ghidra server did not respond at \$URL/check_connection within 90s." >&2
+        [ -f "\$LOG" ] && { echo "--- tail \$LOG ---" >&2; tail -n 30 "\$LOG" >&2; }
+        exit 1
+    fi
 else
-    pgrep -f com.xebyte.headless.GhidraMCPHeadlessServer >/dev/null 2>&1 || { start_server; sleep 60; }
+    pgrep -f '[c]om.xebyte.headless.GhidraMCPHeadlessServer' >/dev/null 2>&1 || { start_server; sleep 60; }
+    if ! pgrep -f '[c]om.xebyte.headless.GhidraMCPHeadlessServer' >/dev/null 2>&1; then
+        echo "[ghidra-mcp-serve] ERROR: headless Ghidra server is not running." >&2
+        [ -f "\$LOG" ] && { echo "--- tail \$LOG ---" >&2; tail -n 30 "\$LOG" >&2; }
+        exit 1
+    fi
 fi
 exec "\$VENV/bin/bridge-mcp-ghidra" --transport stdio
 EOF
     chmod +x "$GMC_WRAP"
 }
-register_ghidra_mcp() {  # register the launcher as the ghidra-mcp MCP server (user scope)
-    local done=0
-    if command -v claude >/dev/null 2>&1; then
-        claude mcp remove -s user ghidra-mcp >/dev/null 2>&1 || true
-        if claude mcp add -s user ghidra-mcp -- "$GMC_WRAP" >/dev/null 2>&1; then ok "Registered ghidra-mcp (Claude, user scope)"; done=1; else warn "Claude registration failed — add manually: claude mcp add -s user ghidra-mcp -- $GMC_WRAP"; fi
+register_ghidra_mcp() {
+    if "$PY" "$MGR" install ghidra-mcp --global; then
+        ok "Registered ghidra-mcp headless launcher (user scope)."
+    else
+        warn "ghidra-mcp registration failed — run: $PY $MGR install ghidra-mcp --global"
     fi
-    if command -v opencode >/dev/null 2>&1; then
-        opencode mcp remove ghidra-mcp >/dev/null 2>&1 || true
-        if opencode mcp add --global ghidra-mcp -- "$GMC_WRAP" >/dev/null 2>&1; then ok "Registered ghidra-mcp (OpenCode, user scope)"; done=1; else warn "OpenCode registration failed — add manually: opencode mcp add --global ghidra-mcp -- $GMC_WRAP"; fi
-    fi
-    [ "$done" -eq 1 ] || warn "No agent CLI found to register ghidra-mcp (install claude or opencode, then re-run)."
 }
 
-# 1) Resolve the Ghidra install (generic: --ghidra / $GHIDRA_INSTALL_DIR / detect).
+# 1) Resolve the Ghidra install (explicit / detect / interactive prompt on fresh system).
 GHIDRA_PATH="$ARG_GHIDRA"
 [ -z "$GHIDRA_PATH" ] && GHIDRA_PATH="$(ghidra_detect)"
+if [ -z "$GHIDRA_PATH" ] && [ "$ARG_YES" -eq 0 ] && have_tty; then
+    GHIDRA_PATH="$(prompt_user "No Ghidra $GHIDRA_MCP_GHIDRA_VER detected. Enter path to Ghidra install (Enter to skip native engine): " "")"
+fi
 if [ -z "$GHIDRA_PATH" ]; then
-    warn "No Ghidra $GHIDRA_MCP_GHIDRA_VER install found. Install Ghidra $GHIDRA_MCP_GHIDRA_VER, then re-run: $TARGET_DIR/install.sh --ghidra <dir>"
+    warn "Skipping headless ghidra-mcp (no Ghidra $GHIDRA_MCP_GHIDRA_VER path). Add later: $TARGET_DIR/install.sh --ghidra <dir>"
 else
-    GHIDRA_PATH="$("$PY" -c 'import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$GHIDRA_PATH")"
-    norm="$(ghidra_root_of "$GHIDRA_PATH")"; [ -n "$norm" ] && GHIDRA_PATH="$norm"   # collapse a bin/near path to the install root
+    GHIDRA_PATH="$(abs_path "$GHIDRA_PATH")"
+    norm="$(ghidra_root_of "$GHIDRA_PATH")"; [ -n "$norm" ] && GHIDRA_PATH="$norm"
     rc=0; "$PY" "$MGR" set-ghidra "$GHIDRA_PATH" >/dev/null 2>&1 || rc=$?
     case "$rc" in
         0) ok "Ghidra: $GHIDRA_PATH (native decompiler present)" ;;
-        3) warn "Ghidra at $GHIDRA_PATH has no native decompiler for this platform — disassembly works; decompilation won't until that's fixed (rebuild its natives, or use a Ghidra distribution that ships one)." ;;
+        3) warn "Ghidra at $GHIDRA_PATH has no native decompiler for this platform — disassembly works; decompilation won't until rebuilt (manage_mcp.py build-ghidra-natives)." ;;
         *) warn "Ghidra path not usable: $GHIDRA_PATH"; GHIDRA_PATH="" ;;
     esac
-    GV="$(sed -n 's/^application.version=//p' "$GHIDRA_PATH/Ghidra/application.properties" 2>/dev/null | head -1)"
-    [ -n "$GV" ] && [ "$GV" != "$GHIDRA_MCP_GHIDRA_VER" ] && warn "Ghidra $GV detected, but ghidra-mcp $GHIDRA_MCP_REF is built for $GHIDRA_MCP_GHIDRA_VER — a version mismatch may fail to load. Use Ghidra $GHIDRA_MCP_GHIDRA_VER or override ANDRE_GHIDRA_MCP_REF."
+    if [ -n "$GHIDRA_PATH" ]; then
+        GV="$(sed -n 's/^application.version=//p' "$GHIDRA_PATH/Ghidra/application.properties" 2>/dev/null | head -1)"
+        [ -n "$GV" ] && [ "$GV" != "$GHIDRA_MCP_GHIDRA_VER" ] && warn "Ghidra $GV detected, but ghidra-mcp $GHIDRA_MCP_REF is built for $GHIDRA_MCP_GHIDRA_VER — a version mismatch may fail to load."
+    fi
 fi
 
-# 2) Build + install the headless MCP (skip with a fix if a build prerequisite is absent).
+# 2) Build + install the headless MCP (skip with a fix if a prerequisite is absent).
 if [ -n "$GHIDRA_PATH" ]; then
-    # Build prerequisites — offer to install each missing one (or let the user do it).
     JDK="$(find_jdk_ge 25)"
     [ -z "$JDK" ] && { offer_install "JDK 25" "$(pkg_hint jdk25)" && JDK="$(find_jdk_ge 25)"; }
     MVN="$(command -v mvn 2>/dev/null || true)"
@@ -304,49 +494,113 @@ if [ -n "$GHIDRA_PATH" ]; then
     elif [ -z "$MVN" ]; then warn "Still no Maven — skipping ghidra-mcp build (install it, then re-run)."
     elif [ -z "$PYB" ]; then warn "Still no Python 3.10+ — skipping ghidra-mcp build (install it, then re-run)."
     else
-        info "Building ghidra-mcp headless server ($GHIDRA_MCP_REF) — one-time clone + compile, this can take a few minutes..."
-        rm -rf "$GMC_DIR"; mkdir -p "$MCP_TOOLS"
-        if git clone --depth 1 --branch "$GHIDRA_MCP_REF" "$GHIDRA_MCP_REPO" "$GMC_DIR" >/dev/null 2>&1; then
-            ( cd "$GMC_DIR" && "$PYB" -m tools.setup install-ghidra-deps --ghidra-path "$GHIDRA_PATH" ) >/dev/null 2>&1 \
-                && ok "Staged Ghidra $GHIDRA_MCP_GHIDRA_VER jars for the build." || warn "install-ghidra-deps reported an error."
-            JAR=""
-            if ( cd "$GMC_DIR" && JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH" "$MVN" -q clean package -P headless -DskipTests ) >/dev/null 2>&1; then
-                JAR="$(ls "$GMC_DIR"/target/GhidraMCP-*.jar 2>/dev/null | head -1)"
-                [ -n "$JAR" ] && ok "Built headless jar: $(basename "$JAR")" || warn "Build finished but no jar was produced."
+        BUILD_GMC=1
+        if [ -d "$GMC_DIR" ]; then
+            if [ "$ARG_YES" -eq 0 ] && have_tty; then
+                if ls "$GMC_DIR"/target/GhidraMCP-*.jar >/dev/null 2>&1; then
+                    case "$(prompt_user "Existing ghidra-mcp build found at $GMC_DIR. Reuse it [r] or rebuild clean [b]? [r/b, default r]: " "r")" in
+                        b|B) rm -rf "$GMC_DIR" ;;
+                        *) BUILD_GMC=0; ok "Reusing existing ghidra-mcp build." ;;
+                    esac
+                else
+                    rm -rf "$GMC_DIR"
+                fi
             else
-                warn "Maven build failed — re-run to see output: cd $GMC_DIR && JAVA_HOME=$JDK mvn clean package -P headless"
+                rm -rf "$GMC_DIR"
             fi
-            if [ -n "$JAR" ]; then
-                rm -rf "$(dirname "$GMC_VENV")"
-                if "$PYB" -m venv "$GMC_VENV" && "$GMC_VENV/bin/pip" install -q -U pip >/dev/null 2>&1 \
-                   && "$GMC_VENV/bin/pip" install -q "$GMC_DIR" >/dev/null 2>&1; then
-                    ok "Installed MCP bridge (bridge-mcp-ghidra)."
-                    write_ghidra_wrapper "$JDK" "$JAR" "$GHIDRA_PATH"; ok "Wrote launcher: $GMC_WRAP"
+        fi
+
+        JAR=""
+        if [ "$BUILD_GMC" -eq 1 ]; then
+            info "Building ghidra-mcp headless server ($GHIDRA_MCP_REF) — one-time clone + compile, this can take a few minutes..."
+            mkdir -p "$MCP_TOOLS"
+            if git clone --depth 1 --branch "$GHIDRA_MCP_REF" "$GHIDRA_MCP_REPO" "$GMC_DIR" >/dev/null 2>&1; then
+                ( cd "$GMC_DIR" && "$PYB" -m tools.setup install-ghidra-deps --ghidra-path "$GHIDRA_PATH" ) >/dev/null 2>&1 \
+                    && ok "Staged Ghidra $GHIDRA_MCP_GHIDRA_VER jars for the build." || warn "install-ghidra-deps reported an error."
+                if ( cd "$GMC_DIR" && JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH" "$MVN" -q clean package -P headless -DskipTests ) >/dev/null 2>&1; then
+                    JAR="$(ls "$GMC_DIR"/target/GhidraMCP-*.jar 2>/dev/null | head -1)"
+                    [ -n "$JAR" ] && ok "Built headless jar: $(basename "$JAR")" || warn "Build finished but no jar was produced."
+                else
+                    warn "Maven build failed — re-run to see output: cd $GMC_DIR && JAVA_HOME=$JDK mvn clean package -P headless"
+                fi
+            else
+                warn "Clone of $GHIDRA_MCP_REPO@$GHIDRA_MCP_REF failed."
+            fi
+        else
+            JAR="$(ls "$GMC_DIR"/target/GhidraMCP-*.jar 2>/dev/null | head -1)"
+        fi
+
+        if [ -n "$JAR" ]; then
+            if choose_venv "ghidra-mcp bridge" "$DEFAULT_GMC_VENV" "$ARG_BRIDGE_VENV" "$PYB"; then
+                GMC_VENV="$CHOSEN_VENV"
+                GMC_VENV_OWNED="$CHOSEN_VENV_OWNED"
+                INSTALL_BRIDGE=1
+                if [ -x "$GMC_VENV/bin/bridge-mcp-ghidra" ] && [ "$ARG_YES" -eq 0 ] && have_tty; then
+                    case "$(prompt_user "  bridge-mcp-ghidra is already installed in $GMC_VENV. Reinstall/upgrade it? [y/N]: " "N")" in
+                        y|Y|yes|YES) INSTALL_BRIDGE=1 ;;
+                        *) INSTALL_BRIDGE=0; ok "Keeping existing bridge-mcp-ghidra in $GMC_VENV." ;;
+                    esac
+                fi
+                BRIDGE_OK=1
+                if [ "$INSTALL_BRIDGE" -eq 1 ]; then
+                    "$GMC_VENV/bin/python" -m pip install -q -U pip >/dev/null 2>&1 || true
+                    if "$GMC_VENV/bin/python" -m pip install -q "$GMC_DIR" >/dev/null 2>&1; then
+                        ok "Installed MCP bridge (bridge-mcp-ghidra) into $GMC_VENV."
+                    else
+                        BRIDGE_OK=0
+                        warn "MCP bridge install failed (pip). See: $GMC_VENV"
+                    fi
+                fi
+                if [ "$BRIDGE_OK" -eq 1 ] && [ -x "$GMC_VENV/bin/bridge-mcp-ghidra" ]; then
+                    venv_conf_set GHIDRA_BRIDGE_VENV "$GMC_VENV"
+                    venv_conf_set GHIDRA_BRIDGE_VENV_OWNED "$(owned_by_location "$GMC_VENV" "$GMC_VENV_OWNED")"
+                    write_ghidra_wrapper "$JDK" "$JAR" "$GHIDRA_PATH" "$GMC_VENV"; ok "Wrote launcher: $GMC_WRAP"
                     register_ghidra_mcp
-                else warn "MCP bridge install failed (pip). See: $GMC_VENV"; fi
+                fi
             fi
-        else warn "Clone of $GHIDRA_MCP_REPO@$GHIDRA_MCP_REF failed."; fi
+        fi
     fi
 fi
 
-# Step 5: llm-re-wiki KB (interactive) + ensure its MCP dep (needs py3.10+) ---
+# Step 5: llm-re-wiki KB (optional, asks explicitly about venv) ---------------
 step "llm-re-wiki knowledge base (optional, recommended)"
 ensure_kb_mcp() {  # root
-    local root="$1" venv="$1/.kb/scripts/.venv"
+    local root="$1" default_venv="$1/.kb/scripts/.venv" venv="" py=""
     [ -d "$root/.kb/mcp" ] || return 0
-    if [ -x "$venv/bin/python" ] && "$venv/bin/python" -c 'import mcp' >/dev/null 2>&1; then ok "KB MCP dependency present."; return; fi
-    local py; py="$(find_py310)"
-    [ -n "$py" ] || { warn "KB MCP server needs Python 3.10+ (none found; e.g. brew install python@3.12)."; return 1; }
-    warn "KB venv missing 'mcp' or built on <3.10 — rebuilding with $py"
-    rm -rf "$venv"; "$py" -m venv "$venv" && "$venv/bin/pip" install -q -U pip >/dev/null 2>&1
-    if "$venv/bin/pip" install -q -r "$root/.kb/scripts/requirements.txt" -r "$root/.kb/mcp/requirements-mcp.txt" >/dev/null 2>&1; then
-        ok "KB MCP dependency installed (mcp on $("$venv/bin/python" -V 2>&1))."
-    else warn "KB dependency install failed — see $root/.kb/mcp/requirements-mcp.txt"; return 1; fi
+    if [ -z "$ARG_KB_VENV" ] && [ -x "$default_venv/bin/python" ] && "$default_venv/bin/python" -c 'import mcp' >/dev/null 2>&1; then
+        ok "KB MCP dependency already present in $default_venv."
+        venv_conf_set KB_VENV "$default_venv"
+        venv_conf_set KB_VENV_OWNED "0"
+        return 0
+    fi
+    py="$(find_py310)"
+    if [ -z "$py" ]; then
+        offer_install "Python 3.10+" "$(pkg_hint py310)" && py="$(find_py310)"
+    fi
+    [ -n "$py" ] || { warn "KB MCP server needs Python 3.10+ (none found)."; return 1; }
+    choose_venv "llm-re-wiki KB" "$default_venv" "$ARG_KB_VENV" "$py" || return 1
+    venv="$CHOSEN_VENV"
+    if "$venv/bin/python" -c 'import mcp' >/dev/null 2>&1; then
+        ok "KB MCP dependency already importable in $venv."
+    else
+        "$venv/bin/python" -m pip install -q -U pip >/dev/null 2>&1 || true
+        if "$venv/bin/python" -m pip install -q -r "$root/.kb/scripts/requirements.txt" -r "$root/.kb/mcp/requirements-mcp.txt" >/dev/null 2>&1; then
+            ok "KB MCP dependencies installed in $venv ($("$venv/bin/python" -V 2>&1))."
+        else
+            warn "KB dependency install failed — see $root/.kb/mcp/requirements-mcp.txt"
+            return 1
+        fi
+    fi
+    venv_conf_set KB_VENV "$venv"
+    venv_conf_set KB_VENV_OWNED "$(owned_by_location "$venv" "$CHOSEN_VENV_OWNED")"
+    if [ "$venv" != "$default_venv" ]; then
+        warn "Note: custom KB venv selected ($venv); llm-re-wiki's own register.py expects $default_venv unless configured."
+    fi
 }
-kb_register() {  # root — register only a server that can actually start, then self-test it
+kb_register() {
     local root="$1"
     if ! ensure_kb_mcp "$root"; then
-        warn "KB not registered: its server could not start (needs Python 3.10+ with 'mcp'). Fix that, then re-run: $TARGET_DIR/install.sh --kb-path $root"
+        warn "KB not registered: its server could not start. Fix that, then re-run: $TARGET_DIR/install.sh --kb-path $root"
         return 0
     fi
     if LLM_RE_WIKI_ROOT="$root" "$PY" "$MGR" wiki add --agent all; then ok "KB registered ($root)"
@@ -360,7 +614,7 @@ kb_fresh() {
     kb_register "$HOME/.llm-re-wiki"
 }
 if [ -n "$KB_PATH" ]; then
-    KB_PATH="$("$PY" -c "import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))" "$KB_PATH")"
+    KB_PATH="$(abs_path "$KB_PATH")"
     kb_register "$KB_PATH"
 elif [ "$ARG_YES" -eq 1 ]; then
     info "KB: skipped (non-interactive). Add later: $TARGET_DIR/install.sh --kb-path <dir>"
@@ -369,14 +623,43 @@ elif [ -d "$HOME/.llm-re-wiki/.kb" ]; then
         n|N|no|NO) info "KB: left unregistered." ;;
         *) kb_register "$HOME/.llm-re-wiki" ;;
     esac
-else
-    case "$(prompt_user "Install the llm-re-wiki knowledge base now (recommended)? [y/N]: " "N")" in
+elif have_tty; then
+    case "$(prompt_user "Install the llm-re-wiki knowledge base now (optional, recommended)? [y/N]: " "N")" in
         y|Y|yes|YES) kb_fresh ;;
-        *) info "KB: skipped — later: $TARGET_DIR/install.sh --kb-path <dir> (or --with it via its own installer)" ;;
+        *) info "KB: skipped — later: $TARGET_DIR/install.sh --kb-path <dir>" ;;
     esac
 fi
 
-# Step 6: Self-check ----------------------------------------------------------
+# Step 6: Optional Python RE helpers (unicorn / z3-solver / apkid) -----------
+step "Optional Python RE tools (unicorn, z3-solver, apkid)"
+WANT_TOOLS=0
+if [ -n "$ARG_TOOLS_VENV" ]; then
+    WANT_TOOLS=1
+elif [ "$ARG_YES" -eq 0 ] && have_tty; then
+    case "$(prompt_user "Install optional tools (unicorn, z3-solver, apkid) into a venv? [y/N]: " "N")" in
+        y|Y|yes|YES) WANT_TOOLS=1 ;;
+        *) info "Skipped optional Python tools (can install later into any venv)." ;;
+    esac
+else
+    info "Skipped optional Python tools (non-interactive; pass --tools-venv <path> to install)."
+fi
+if [ "$WANT_TOOLS" -eq 1 ]; then
+    PYT="$(find_py310)"; [ -z "$PYT" ] && PYT="$PY"
+    if choose_venv "optional RE tools" "$MCP_TOOLS/tools-venv" "$ARG_TOOLS_VENV" "$PYT"; then
+        TVENV="$CHOSEN_VENV"
+        "$TVENV/bin/python" -m pip install -q -U pip >/dev/null 2>&1 || true
+        if "$TVENV/bin/python" -m pip install -q unicorn z3-solver apkid >/dev/null 2>&1; then
+            venv_conf_set TOOLS_VENV "$TVENV"
+            venv_conf_set TOOLS_VENV_OWNED "$(owned_by_location "$TVENV" "$CHOSEN_VENV_OWNED")"
+            ok "Installed unicorn, z3-solver, apkid into $TVENV"
+            info "Use $TVENV/bin/python for emu_tools.py and $TVENV/bin/apkid for APKiD."
+        else
+            warn "One or more optional tools failed to install into $TVENV."
+        fi
+    fi
+fi
+
+# Step 7: Self-check ----------------------------------------------------------
 step "Self-check (doctor)"
 DOCTOR_JSON="$("$PY" "$MGR" doctor 2>/dev/null)" || true
 printf '%s' "$DOCTOR_JSON" | "$PY" -c '
@@ -385,43 +668,35 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     print("  [!] doctor output unreadable — run: python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor"); sys.exit(0)
-# One readiness verdict per capability, from the same model the agent uses.
 GLYPH = {"ok": "  [✓] ", "backend_unverified": "  [~] ", "needs_backend": "  [!] ",
          "degraded": "  [!] ", "needs_restart": "  [~] ", "not_registered": "  [!] ",
          "not_installed": "  [-] "}
-LABEL = {"jadx_headless": "jadx-headless (Java/Smali)", "ghidra_mcp": "ghidra-mcp (native)",
+LABEL = {"jadx_headless": "jadx-headless (Java/Smali)", "ghidra_mcp": "ghidra-mcp (native, headless)",
          "llm_re_wiki": "llm-re-wiki KB (optional)", "toolchain": "APK toolchain"}
 r = d.get("readiness", {})
-order = ["toolchain", "jadx_headless", "llm_re_wiki"]  # ghidra-mcp reported separately (headless, built here)
-for cap in order:
-    v = r.get(cap);  rest = {k: r[k] for k in r if k not in order}
+for cap in ("toolchain", "jadx_headless", "ghidra_mcp", "llm_re_wiki"):
+    v = r.get(cap)
     if not v: continue
     st = v.get("state", "?")
     msg = LABEL.get(cap, cap)
-    if st in ("ok",):
+    if st == "ok":
         msg += ": ready" + (" — restart so it attaches" if v.get("kind") == "mcp" else "")
     elif st == "backend_unverified":
-        msg += ": bridge ready on disk — start Ghidra with the plugin; the agent confirms by calling a tool"
+        msg += ": headless server jar + launcher ready — auto-starts on first use; verify with a live tool call"
     else:
         msg += ": " + (v.get("blocker") or st)
     print(GLYPH.get(st, "  [!] ") + msg)
     if v.get("fix") and st not in ("ok", "backend_unverified"):
         print("        fix: " + v["fix"])
 '
-# ghidra-mcp is built+registered here (headless), so report it from the artifacts, not doctor.
-if [ -f "$GMC_VENV/bin/bridge-mcp-ghidra" ] && ls "$GMC_DIR"/target/GhidraMCP-*.jar >/dev/null 2>&1; then
-    ok "ghidra-mcp (native, headless): server jar + bridge installed — restart your agent to attach"
-    info "The launcher auto-starts the headless Ghidra server (no GUI, no plugin) on first use: $GMC_WRAP"
-else
-    info "ghidra-mcp (native, headless): not installed — see the Ghidra step above for the missing prerequisite"
-fi
 info "Full details: python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor"
 
-# Step 7: Done ----------------------------------------------------------------
+# Step 8: Done ----------------------------------------------------------------
 printf "\n%b%b========================================================================%b\n" "$GREEN" "$BOLD" "$RESET"
 printf "%b%b  ANDROID-RE-AGENT installed!%b\n" "$GREEN" "$BOLD" "$RESET"
 printf "%b%b========================================================================%b\n\n" "$GREEN" "$BOLD" "$RESET"
 echo "Location: $TARGET_DIR"
+[ -f "$MCP_TOOLS/venv.conf" ] && { echo "Venv config ($MCP_TOOLS/venv.conf):"; sed 's/^/  /' "$MCP_TOOLS/venv.conf"; }
 echo ""
 echo "Run the agent by opening your CLI inside the home dir (restart first so MCPs attach):"
 echo "  cd $TARGET_DIR && opencode      # or: claude"

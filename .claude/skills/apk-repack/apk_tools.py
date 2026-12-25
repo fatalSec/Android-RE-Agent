@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -226,7 +227,7 @@ def cmd_repack(
     keystore_path: str | None = None,
     ks_pass: str | None = None,
     key_pass: str | None = None,
-    key_alias: str = "androiddebugkey",
+    key_alias: str | None = None,
     page_size_kb: int = 16,
     ks_pass_file: str | None = None,
     key_pass_file: str | None = None,
@@ -260,11 +261,15 @@ def cmd_repack(
     signing_mode, ks_file, ks_pass_spec, key_pass_spec, sign_env_extra = _resolve_signing(
         keystore_path, ks_pass, key_pass, ks_pass_file, key_pass_file
     )
+    if signing_mode == "debug":
+        key_alias = key_alias or "androiddebugkey"
+    elif not key_alias:
+        sys.exit("[!] Release signing requires --alias <release-alias>.")
 
-    temp_unsigned = out_apk.parent / f"{out_apk.stem}.unsigned.tmp.apk"
-    temp_aligned = out_apk.parent / f"{out_apk.stem}.aligned.tmp.apk"
+    with tempfile.TemporaryDirectory(prefix="andre_repack_") as tmpdir:
+        temp_unsigned = Path(tmpdir) / "unsigned.apk"
+        temp_aligned = Path(tmpdir) / "aligned.apk"
 
-    try:
         # Step A: Build with apktool
         build_cmd = [apktool_bin, "b", str(src_dir), "-o", str(temp_unsigned), "--use-aapt2"]
         proc_build = subprocess.run(build_cmd, capture_output=True, text=True)
@@ -306,21 +311,22 @@ def cmd_repack(
         proc_verify = subprocess.run(verify_cmd, capture_output=True, text=True)
         verified = proc_verify.returncode == 0
 
-        print(json.dumps({
-            "status": "success",
+        payload: dict = {
+            "status": "success" if verified else "failed",
             "action": "repack_and_sign",
             "signing": signing_mode,
+            "alias": key_alias,
             "source_dir": str(src_dir),
             "output_apk": str(out_apk),
             "keystore": ks_file,
             "page_size_kb": applied_page_kb,
             "verified": verified,
-        }, indent=2))
-
-    finally:
-        # Cleanup temp artifacts
-        temp_unsigned.unlink(missing_ok=True)
-        temp_aligned.unlink(missing_ok=True)
+        }
+        if not verified:
+            payload["verify_output"] = (proc_verify.stderr or proc_verify.stdout).strip()
+        print(json.dumps(payload, indent=2))
+        if not verified:
+            sys.exit(1)
 
 
 SPLIT_BUNDLE_EXT = {".apks", ".xapk", ".apkm"}
@@ -332,6 +338,17 @@ def _apk_entries(path: Path) -> set[str]:
             return set(z.namelist())
     except Exception:
         return set()
+
+
+def _apk_abis(entries: set[str]) -> list[str]:
+    """Return sorted ABI names present under lib/<abi>/*.so in a ZIP entry list."""
+    abis: set[str] = set()
+    for name in entries:
+        if name.startswith("lib/") and name.endswith(".so"):
+            parts = name.split("/")
+            if len(parts) >= 3 and parts[1]:
+                abis.add(parts[1])
+    return sorted(abis)
 
 
 def cmd_detect(path_str: str) -> None:
@@ -351,10 +368,12 @@ def cmd_detect(path_str: str) -> None:
     if p.is_dir():
         apks = sorted(str(x) for x in p.glob("*.apk"))
         out["members"] = apks
+        out["member_abis"] = {Path(x).name: _apk_abis(_apk_entries(Path(x))) for x in apks}
         if len(apks) > 1:
             out.update(input_type="split_set_dir", needs_merge=True,
                        note="Directory holds multiple APKs (base + config splits). Merge is user-gated.")
         elif len(apks) == 1:
+            out["native_abis"] = out["member_abis"][Path(apks[0]).name]
             out.update(input_type="single_apk", note="One APK in the directory.")
         else:
             out.update(input_type="unknown", note="No .apk files in the directory.")
@@ -370,6 +389,7 @@ def cmd_detect(path_str: str) -> None:
         names = _apk_entries(p)
         has_dex = any(n.startswith("classes") and n.endswith(".dex") for n in names)
         has_res = "resources.arsc" in names
+        out["native_abis"] = _apk_abis(names)
         siblings = sorted(
             str(x) for x in p.parent.glob("*.apk")
             if x.resolve() != p.resolve()
@@ -377,6 +397,7 @@ def cmd_detect(path_str: str) -> None:
         )
         out["members"] = siblings
         if siblings:
+            out["member_abis"] = {Path(x).name: _apk_abis(_apk_entries(Path(x))) for x in siblings}
             out.update(input_type="split_base_apk", needs_merge=True,
                        note="Lone base APK, but sibling split/config APKs are in the same folder — this is a split install. "
                             "Decoding/rebuilding the base alone drops those splits (often the native libs). Merge is user-gated.")
@@ -411,7 +432,7 @@ def main() -> None:
     p_rep.add_argument("--key-pass-file", help="Path to a file containing the key password (defaults to the keystore password file).")
     p_rep.add_argument("--ks-pass", default=None, help="Keystore password VALUE. UNATTENDED/CI ONLY — prefer --ks-pass-file; debug uses 'android'.")
     p_rep.add_argument("--key-pass", default=None, help="Key password VALUE. UNATTENDED/CI ONLY (defaults to the keystore password).")
-    p_rep.add_argument("--alias", default="androiddebugkey", help="Key alias (default: androiddebugkey; set your release alias with --keystore)")
+    p_rep.add_argument("--alias", default=None, help="Key alias (defaults to androiddebugkey for debug signing; REQUIRED with --keystore for release)")
     p_rep.add_argument("--page-size", type=int, choices=[4, 16], default=16,
                        help="Uncompressed-.so page alignment in KB (default: 16 for Android 15+; needs build-tools >=35, else falls back to 4)")
 
