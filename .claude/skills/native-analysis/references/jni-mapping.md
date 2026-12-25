@@ -34,7 +34,7 @@ python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives    #
 | Case | First tool | Next step |
 | :--- | :--- | :--- |
 | Static `Java_*` exports present | `jni_tools.py demangle` (or `mangle` from jadx) | Cross-check FQN/sig in jadx (§A) |
-| Clean `JNI_OnLoad`, no `Java_*` exports | `jni_tools.py envslot RegisterNatives` (`0x6b8` arm64 / `0x35c` arm32) | Decompile + `jni_tools.py sig` (§B) |
+| Clean `JNI_OnLoad`, no `Java_*` exports | `jni_tools.py envslot RegisterNatives` (resolves the slot offset per arch) | Decompile + `jni_tools.py sig` (§B) |
 | **Obfuscated / packed `JNI_OnLoad`, zero-filled stub table, or encrypted `name`/`sig`** | **`emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"relocs"`** (`references/emulation.md`) | Pass captured `signature` through `jni_tools.py sig` + jadx cross-check |
 | Plain C exports matching `com.sun.jna.Library` | Ghidra exports (no `JNIEnv*`) | Match Java interface params (§C) |
 
@@ -69,10 +69,10 @@ Hardened/obfuscated apps omit `Java_` symbols and bind at runtime inside `JNI_On
 2. Decompile the exported **`JNI_OnLoad`** (runs on `System.loadLibrary`). Walk its call graph
    (`get_full_call_graph` / `get_xrefs_to`) to the `RegisterNatives` call — often several calls deep.
 3. **Recognize it even with stripped symbols:** `RegisterNatives` is a call through the `JNIEnv *`
-   table (the first arg, `x0`) at a **fixed slot offset**. `envslot` gives the canonical ones —
-   `RegisterNatives` = index 215 = **`[x0, #0x6b8]`** on arm64 (`0x35c` on arm32); `FindClass` `0x30`,
-   `GetMethodID` `0x108`. So an indirect `blr` through `env+0x6b8` **is** `RegisterNatives`, and the
-   `FindClass`/`GetMethodID` calls nearby set up the target class. (Confirm offsets via KB when unsure.)
+   table (the first arg, `x0`) at a **fixed slot offset** — resolve any slot with `jni_tools.py envslot <name>`
+   (or `envslot <offset>` in reverse); don't hardcode the table. The crux: `RegisterNatives` is index 215 →
+   **`[x0, #0x6b8]`** on arm64, so an indirect `blr` through `env+0x6b8` **is** `RegisterNatives`, and the
+   `FindClass`/`GetMethodID` calls nearby (offsets from `envslot`) set up the target class. (Confirm via `envslot`/KB when unsure.)
 4. **Reconstruct the `JNINativeMethod[]` array** that the `methods` arg points at — read the bytes/data
    at that address with the engine (the listing/datatype group; `search_tools("data")` for the exact
    tool), do not hand-parse the `.so`. Layout per entry:
