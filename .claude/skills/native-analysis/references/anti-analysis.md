@@ -27,6 +27,8 @@ Resolve a missing one via the Decision policy (install / path / skip). A long em
 ## 2. Direct syscalls (SVC) — identify & resolve
 Protectors issue inline **`SVC`** to bypass libc hooks (Frida on `openat`/`ptrace`). `svc #0` = `0xd4000001`.
 
+**Enumerate every `svc` site with the engine — don't scan bytes by hand.** Load the `analysis` tool group and use `search_instructions("svc")` (matches the mnemonic, so it catches `svc #N` for any immediate — preferred); `search_byte_patterns` is the fallback (`01 00 00 d4` arm64, `00 00 00 ef` arm32, `00 df` thumb — a raw pattern only catches the exact `svc #0` encoding). That gives the full site list to answer "which functions are reached via `svc`." Do **not** write a disassembly/byte scanner for this — finding `svc` and tracing `w8`/`r7` is instruction-search + data-flow, which `ghidra-mcp` (and `emu_tools.py` for the hard case) already do (`AGENTS.md` Rule 8).
+
 **Fetch the syscall table from the KB** (authoritative, per-arch): `kb_search("arm64 syscall table")` / `kb_read` the article, and `kb_search("<syscall name>")` for RASP usage. **Map a resolved number deterministically — never from memory** — with the local resolver. It carries the **complete** arm64 (asm-generic) and arm32 (EABI) tables, generated from the kernel syscall tables, so it won't guess; an unknown number means reserved/unassigned or newer than its snapshot:
 ```bash
 python3 .claude/skills/native-analysis/svc_tools.py nr arm64 0xac     # -> getpid
@@ -45,7 +47,12 @@ The RASP-relevant core, for at-a-glance *meaning* (the resolver above has the fu
 
 (ARM32 `armeabi-v7a`: nr in `r7`; `openat`=322, `ptrace`=26, `kill`=37, `mprotect`=125. Encodings: `svc #0` = ARM64 `0xd4000001`, ARM32 `0xef000000` `[AI Synthesis]`, Thumb `0xdf00` `[AI Synthesis]`.)
 
-**Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) find every `svc`; 2) backtrace the value into `w8` — **de-obfuscate arithmetic** (`mov w8,#100; sub w8,w8,#44` → 56), resolving `add`/`sub`/`eor`/table lookups (emulate the setup slice if needed); 3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected.
+**Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) enumerate every `svc` (above); 2) for each, look at how `w8` reaches it and **classify**:
+   - **Plain** — a constant `mov w8,#N` (or `mov x8,#N`) dominates the `svc` with nothing in between touching `w8`: read `N` straight from Ghidra and resolve it with `svc_tools.py nr`. No emulation.
+   - **Obfuscated/computed** — `w8` is *derived*: arithmetic (`mov w8,#100; sub w8,w8,#44` → 56), an `eor`/`add`/`sub` chain, a table or memory load, or a different value on each predecessor block. **This is the emulation case** → pivot to `references/emulation.md` and run the setup slice through `emu_tools.py` (read back `w8` before the `svc`); then resolve the recovered number with `svc_tools.py`. Never hand-evaluate the chain from memory.
+3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected.
+
+(ARM32/Thumb: nr in `r7`; same classify rule, emulate when `r7` is computed.)
 
 **KB:** `kb_search("svc 0 arm64")`, `kb_search("direct syscall anti-debug")`.
 
