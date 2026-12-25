@@ -68,6 +68,7 @@ dynamic step (dump that state at runtime). Never seed a *guessed* value to force
 - **Runs under plain `python3`:** if Unicorn isn't importable it re-execs into the optional-tools venv recorded in `.mcp-tools/venv.conf`; if that lacks it too, it prints the install hint (`optional_tool_install`).
 
 ## Per-technique use (see `anti-analysis.md` for the static find-step)
+_This playbook is the shared engine the others pivot to: **`string-recovery.md`** (run the decryptor), **`jni-mapping.md`** (`fake_jni` for obfuscated `RegisterNatives`), **`anti-analysis.md`** §2/§4–§7 (computed `svc`, opaque predicates, CFF, indirect branches, MBA), and **`rasp.md`** (resolve a check's verdict). Feed every recovered value back into the caller and `notes.md`._
 - **Obfuscated `JNI_OnLoad` / `RegisterNatives`:** set `"fake_jni": true`, `"inject_jni": true`, `"jni_entry": "vm"`, plus `"elf_file"`/`"load_bias"` (if stub tables are zero-filled). Pass captured `signature` strings through `jni_tools.py sig` and cross-check `Class#method` in jadx.
 - **Self-unpacking loader:** set `"elf_file"`/`"load_bias"` + `"svc_mode": "unpack"`, stop after the decrypt loop, dump the unpacked region via `read_mem` (or file export), re-import into Ghidra, and re-run triage (`jni-mapping`, `string-recovery`, `rasp`).
 - **String decryptor (§1):** seed the ciphertext pointer + key/length, `stop` after the output write, `read_mem` the output buffer. Enumerate call-site args to batch-decode.

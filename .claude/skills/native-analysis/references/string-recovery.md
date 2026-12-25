@@ -63,7 +63,11 @@ index). Keep each spec + result under `<ws>/evidence/`. **After recovering strin
   unpacker/init, do; otherwise propose dumping the decrypted region at runtime, then re-import.
 - **Device/environment-keyed** — key derived from a device property, server value, or runtime
   entropy (`getentropy`/`__system_property_get`): **cannot** be recovered statically. Propose the
-  runtime recovery (hook the decryptor, or dump post-decrypt memory).
+  runtime recovery (hook the decryptor, or dump post-decrypt memory). **First rule out a resolvable
+  source:** if that value is fetched by a direct `svc` rather than a libc import (e.g. `getrandom`,
+  `openat` a `/proc` or config path), resolve the syscall via **`references/anti-analysis.md` §2**
+  (`svc_tools.py`) and, where the key is computed from it, emulate the slice — only a genuinely
+  external or random source is the static boundary.
 
 ## Reporting & notes
 Per recovered string: **`"<plaintext>"` ← `decryptor@0x… (scheme)` from call site `0x…`** → method

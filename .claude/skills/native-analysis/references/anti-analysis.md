@@ -50,7 +50,7 @@ The RASP-relevant core, for at-a-glance *meaning* (the resolver above has the fu
 **Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) enumerate every `svc` (above); 2) for each, look at how `w8` reaches it and **classify**:
    - **Plain** — a constant `mov w8,#N` (or `mov x8,#N`) dominates the `svc` with nothing in between touching `w8`: read `N` straight from Ghidra and resolve it with `svc_tools.py nr`. No emulation.
    - **Obfuscated/computed** — `w8` is *derived*: arithmetic (`mov w8,#100; sub w8,w8,#44` → 56), an `eor`/`add`/`sub` chain, a table or memory load, or a different value on each predecessor block. **This is the emulation case** → pivot to `references/emulation.md` and run the setup slice through `emu_tools.py` (read back `w8` before the `svc`); then resolve the recovered number with `svc_tools.py`. Never hand-evaluate the chain from memory.
-3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected.
+3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected. **Feed back:** a resolved syscall + its decoded action reclassifies the RASP vector it belongs to → re-run **`references/rasp.md`** on it, and record both in `notes.md`.
 
 (ARM32/Thumb: nr in `r7`; same classify rule, emulate when `r7` is computed.)
 

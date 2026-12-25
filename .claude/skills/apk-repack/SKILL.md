@@ -51,7 +51,7 @@ A single, safe command — run `apktool` directly, not through the script:
 ```bash
 apktool d </abs/path/app.apk> -o <ws>/apktool -f
 ```
-Extracts `AndroidManifest.xml`, resources, assets, and disassembled smali for analysis or patching.
+Extracts `AndroidManifest.xml`, resources, assets, and disassembled smali for analysis or patching. The extracted `lib/<abi>/*.so` are byte-identical to the APK's — hand them to **`native-analysis`** (no re-extract needed); the smali is the **`java-analysis`** Smali fallback when a jadx decompile fails.
 
 ### 4. Rebuild, align, sign & verify (resign)
 The **only** supported way to resign. Resolve **`→ Decision point: signing_identity`** first; the agent runs `repack` in both modes.
