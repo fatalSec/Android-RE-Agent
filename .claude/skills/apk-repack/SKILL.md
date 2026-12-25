@@ -14,6 +14,8 @@ Classify the input, unpack it with `apktool`, and rebuild → align → sign →
 - **Paths.** `<ws>` is the target workspace beside the APK, `<apk-dir>/<apk-name>_analysis` (`AGENTS.md` → Target workspace). Always use **absolute** paths. Never write decoded output or rebuilt APKs into the agent home (your working directory) or the repo.
 
 ## Decision points (`hitl-policy.yaml`)
+> **These markers are reminders, not the trigger — read `AGENTS.md` → *Enforcement: decision points are gates*.** A locked decision fires whenever its `summary` matches what you're about to do, however you got here, and its consent is **per-session**: a yes in a prior session or a note in a file is not approval — re-ask.
+
 - **Locked — always ask, whatever the mode:**
   - **`→ Decision point: authorization_unclear`** — authorization is unclear, or the patch bypasses a protection.
   - **`→ Decision point: modify_target`** — patching smali, neutralizing a check, or editing resources before a rebuild. Confirm what and why first.
