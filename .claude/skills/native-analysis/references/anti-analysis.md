@@ -34,23 +34,12 @@ Protectors issue inline **`SVC`** to bypass libc hooks (Frida on `openat`/`ptrac
 python3 .claude/skills/native-analysis/svc_tools.py nr arm64 0xac     # -> getpid
 python3 .claude/skills/native-analysis/svc_tools.py name arm64 mprotect
 ```
-The RASP-relevant core, for at-a-glance *meaning* (the resolver above has the full table; this maps numbers to how they're abused):
-
-| arm64 nr | name | RASP use |
-| :-- | :-- | :-- |
-| 56 `openat` · 63 `read` · 57 `close` | file I/O | stealth-open `/proc/self/maps`, `/system/bin/su` |
-| 117 `ptrace` | debug | `PTRACE_TRACEME` (x0=0) anti-debug |
-| 129 `kill` · 130/131 `tkill`/`tgkill` | signal | `SIGKILL` on tamper |
-| 167 `prctl` | | `PR_SET_DUMPABLE 0` |
-| 226 `mprotect` · 222 `mmap` | memory | RWX for unpacking / patch own `.text` |
-| 78 `readlinkat` · 26/27 `inotify*` | | `/proc/self/exe`, watch maps/mem |
-
-(ARM32 `armeabi-v7a`: nr in `r7`; `openat`=322, `ptrace`=26, `kill`=37, `mprotect`=125. Encodings: `svc #0` = ARM64 `0xd4000001`, ARM32 `0xef000000` `[AI Synthesis]`, Thumb `0xdf00` `[AI Synthesis]`.)
+The syscalls native RASP leans on — by **name**, since `svc_tools.py` resolves the numbers for every arch (no number table to keep in sync here): `openat`/`read`/`close` (stealth-read `/proc/self/maps`, `/system/bin/su`), `ptrace` (`PTRACE_TRACEME`, `x0`=0), `kill`/`tkill`/`tgkill` (`SIGKILL` on tamper), `prctl` (`PR_SET_DUMPABLE 0`), `mmap`/`mprotect` (RWX for unpacking or patching own `.text`), `readlinkat` (`/proc/self/exe`), `inotify*` (watch maps/mem). Resolve each occurrence's number with the resolver above and confirm the name before trusting it.
 
 **Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) enumerate every `svc` (above); 2) for each, look at how `w8` reaches it and **classify**:
    - **Plain** — a constant `mov w8,#N` (or `mov x8,#N`) dominates the `svc` with nothing in between touching `w8`: read `N` straight from Ghidra and resolve it with `svc_tools.py nr`. No emulation.
    - **Obfuscated/computed** — `w8` is *derived*: arithmetic (`mov w8,#100; sub w8,w8,#44` → 56), an `eor`/`add`/`sub` chain, a table or memory load, or a different value on each predecessor block. **This is the emulation case** → pivot to `references/emulation.md` and run the setup slice through `emu_tools.py` (read back `w8` before the `svc`); then resolve the recovered number with `svc_tools.py`. Never hand-evaluate the chain from memory.
-3) decode args (`w8==56` → `x1` = path string; `w8==117` → `x0==0` = `TRACEME`; `w8==129` → `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected. **Feed back:** a resolved syscall + its decoded action reclassifies the RASP vector it belongs to → re-run **`references/rasp.md`** on it, and record both in `notes.md`.
+3) resolve the number with `svc_tools.py` and decode args by the resolved syscall (`openat` → `x1` = path string; `ptrace` with `x0==0` = `TRACEME`; `kill` with `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected. **Feed back:** a resolved syscall + its decoded action reclassifies the RASP vector it belongs to → re-run **`references/rasp.md`** on it, and record both in `notes.md`.
 
 (ARM32/Thumb: nr in `r7`; same classify rule, emulate when `r7` is computed.)
 
