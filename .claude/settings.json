@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(adb:*)", "Bash(fastboot:*)", "Bash(frida:*)", "Bash(frida-server:*)",
+      "Bash(frida-trace:*)", "Bash(frida-ps:*)", "Bash(objection:*)", "Bash(drozer:*)",
+      "Bash(emulator:*)", "Bash(avdmanager:*)", "Bash(genymotion:*)",
+      "Bash(qemu-system-aarch64:*)", "Bash(qemu-system-arm:*)", "Bash(qemu-system-x86_64:*)",
+      "Bash(jarsigner:*)", "Bash(apksigner sign:*)", "Bash(zipalign:*)"
+    ],
+    "ask": [
+      "Bash(curl:*)", "Bash(wget:*)", "Bash(scp:*)", "Bash(sftp:*)", "Bash(ssh:*)",
+      "Bash(rsync:*)", "Bash(nc:*)", "Bash(ncat:*)", "Bash(ftp:*)", "Bash(telnet:*)",
+      "Bash(pip install:*)", "Bash(pip3 install:*)", "Bash(npm install:*)",
+      "Bash(git clone:*)", "Bash(git push:*)", "Bash(git pull:*)", "Bash(git fetch:*)",
+      "Bash(rm:*)", "Bash(shred:*)", "Bash(truncate:*)",
+      "mcp__ghidra-mcp__run_script_inline", "mcp__ghidra-mcp__run_ghidra_script",
+      "mcp__ghidra-mcp__run_script", "mcp__ghidra-mcp__delete_*"
+    ]
+  }
+}

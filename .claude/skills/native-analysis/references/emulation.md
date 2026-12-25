@@ -50,7 +50,7 @@ Keep the spec in `<ws>/evidence/` — it and the JSON result are the finding's e
 ## The seed-and-retry loop (honest limits)
 First runs usually stop with `status: "unmapped-access"` and a `fault.addr` — that's the harness
 telling you the slice read state you didn't seed. **Add a `maps`/`mem`/`regs` seed for that address
-and re-run.** Converge until `status: "ok"`. If a fault address depends on a prior computation you
+and re-run.** Converge until `status: "ok"` — but each reseed must be driven by a *fault address the harness reported*, never a guess. If the **same slice keeps faulting after ~3 reseeds**, or you find yourself inventing a value to get past a check, that is **`→ Decision point: steering_checkpoint`**: stop, show what you seeded and where it still faults, and let the user redirect rather than digging on. If a fault address depends on a prior computation you
 can't reconstruct statically (heap/TLS/global written elsewhere), the slice is **not** faithfully
 emulable in isolation — say so, mark the result `[U]`, and either widen the slice or propose the
 dynamic step (dump that state at runtime). Never seed a *guessed* value to force a clean run.

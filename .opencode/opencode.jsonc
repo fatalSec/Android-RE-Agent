@@ -1,0 +1,47 @@
+// Android RE Agent — OpenCode permission rules (static-analysis scope + locked decisions).
+// Merged with the machine-written opencode.json (MCP servers) and OpenCode's base policy,
+// which allows */* first; these later rules win by "last match wins". Deny blocks; ask
+// prompts. The workspace-reuse, ad-hoc-script and consent nuances that rules can't express
+// stay with hitl-policy.yaml and the skills' decision points.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "shell", "resource": "adb *", "effect": "deny" },
+    { "action": "shell", "resource": "fastboot *", "effect": "deny" },
+    { "action": "shell", "resource": "frida *", "effect": "deny" },
+    { "action": "shell", "resource": "frida-*", "effect": "deny" },
+    { "action": "shell", "resource": "objection *", "effect": "deny" },
+    { "action": "shell", "resource": "drozer *", "effect": "deny" },
+    { "action": "shell", "resource": "emulator *", "effect": "deny" },
+    { "action": "shell", "resource": "avdmanager *", "effect": "deny" },
+    { "action": "shell", "resource": "genymotion *", "effect": "deny" },
+    { "action": "shell", "resource": "qemu-system-* *", "effect": "deny" },
+    { "action": "shell", "resource": "jarsigner *", "effect": "deny" },
+    { "action": "shell", "resource": "apksigner sign *", "effect": "deny" },
+    { "action": "shell", "resource": "zipalign *", "effect": "deny" },
+    { "action": "shell", "resource": "curl *", "effect": "ask" },
+    { "action": "shell", "resource": "wget *", "effect": "ask" },
+    { "action": "shell", "resource": "scp *", "effect": "ask" },
+    { "action": "shell", "resource": "sftp *", "effect": "ask" },
+    { "action": "shell", "resource": "ssh *", "effect": "ask" },
+    { "action": "shell", "resource": "rsync *", "effect": "ask" },
+    { "action": "shell", "resource": "nc *", "effect": "ask" },
+    { "action": "shell", "resource": "ncat *", "effect": "ask" },
+    { "action": "shell", "resource": "ftp *", "effect": "ask" },
+    { "action": "shell", "resource": "telnet *", "effect": "ask" },
+    { "action": "shell", "resource": "pip install *", "effect": "ask" },
+    { "action": "shell", "resource": "pip3 install *", "effect": "ask" },
+    { "action": "shell", "resource": "npm install *", "effect": "ask" },
+    { "action": "shell", "resource": "git clone *", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git pull *", "effect": "ask" },
+    { "action": "shell", "resource": "git fetch *", "effect": "ask" },
+    { "action": "shell", "resource": "rm *", "effect": "ask" },
+    { "action": "shell", "resource": "shred *", "effect": "ask" },
+    { "action": "shell", "resource": "truncate *", "effect": "ask" },
+    { "action": "ghidra-mcp_run_script_inline", "resource": "*", "effect": "ask" },
+    { "action": "ghidra-mcp_run_ghidra_script", "resource": "*", "effect": "ask" },
+    { "action": "ghidra-mcp_run_script", "resource": "*", "effect": "ask" },
+    { "action": "ghidra-mcp_delete_*", "resource": "*", "effect": "ask" }
+  ]
+}

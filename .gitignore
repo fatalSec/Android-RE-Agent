@@ -37,3 +37,6 @@ graphify-out/
 
 # Per-target analysis workspaces (user data)
 targets/
+
+# Archify / architecture snapshot output (local, not part of the toolkit)
+.archify/

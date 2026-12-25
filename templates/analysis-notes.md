@@ -23,8 +23,8 @@ templates/analysis-report.md.
 - Analysis started: <YYYY-MM-DD> · last updated: <YYYY-MM-DD>
 
 ## Decisions
-<!-- Every HITL decision point reached (asked or auto-resolved), so later sessions resume
-     with the same choices instead of re-deciding. See AGENTS.md -> Decision policy. -->
+<!-- Every HITL decision point reached (asked or auto-resolved), so a later session can PROPOSE the
+     same choice instead of re-deciding differently — ask/locked decisions are still re-asked. See AGENTS.md -> Decision policy. -->
 - <YYYY-MM-DD> `analysis_scope` → <full|targeted: areas> (<asked|auto>)
 - <YYYY-MM-DD> `prior_workspace_exists` → <reuse|fresh|compare> (<asked|auto>)
 

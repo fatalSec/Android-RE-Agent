@@ -96,6 +96,27 @@ decisions:
           KB-less. Announce a lookup only when it changes the plan or returns a hit.
 
   # ---- Workspace & scope ---------------------------------------------------
+  # ---- Mid-analysis steering (the user can redirect a losing approach) -----
+  # Fires on the agent's own reasoning, like self_check — not pre-marked in the
+  # skills. The point is that the user steers the DIRECTION, not just risky actions:
+  # a harness that keeps failing, an assumption the evidence breaks, scope creep.
+  steering_checkpoint:
+    handling: ask
+    locked: false
+    summary: An approach is not working or has drifted — the same method failed
+             repeatedly, the evidence contradicts a load-bearing assumption, the work
+             has grown past what the user asked, or you would need to fake environment
+             data (e.g. /proc/self/maps, a cache file) to get past a check.
+    trip_if_any: [repeated_failure, assumption_broken, scope_creep, faking_inputs]
+    note: Stop and lay out — in one short recap — what you believed, what actually
+          happened, the options, and your recommendation; then wait. This is about the
+          DIRECTION of the analysis, so it fires even mid-flow on a narrow/"just keep
+          going" request. Concrete trips seen before - treat each as a definite
+          stop-and-ask - the same emulation harness aborting 3+ times; RegisterNatives
+          never firing so you reach for faked /proc data; "breakthrough" turning into a
+          dead end you keep digging at. Re-running a prior session's failing harness is
+          also adhoc_script (locked) - re-ask that too.
+
   prior_workspace_exists:
     handling: ask
     default: reuse
