@@ -1066,6 +1066,24 @@ def run(spec: dict) -> dict:
         if jni_state["unmodeled_slots"]:
             out["unmodeled_jni_slots_hit"] = jni_state["unmodeled_slots"]
 
+    # Returns the harness SUPPLIED rather than the target computed (stub/import/JNI/forced).
+    # A clean status "ok" does NOT mean the run was faithful: unmapped reads fault and announce
+    # themselves, but these returns default silently (0 unless overridden). If read_regs / the
+    # result ride on any of them, model the real value and re-run, or mark [U] — never report a
+    # stub default (e.g. 0) as the function's computed output.
+    supplied = {
+        "svc": (sum(state["svc_counts"].values()) if state.get("svc_counts") else len(state.get("svc") or [])),
+        "imports": len(state.get("import_calls") or []),
+        "forced_calls": len(state.get("stub_calls") or []),
+        "jni": len(jni_state["calls"]) if jni_state is not None else 0,
+    }
+    supplied["total"] = sum(supplied.values())
+    if supplied["total"]:
+        supplied["note"] = ("these returns were SUPPLIED by the harness, not computed by the target; "
+                            "status 'ok' is not proof of faithfulness. If the result depends on any, "
+                            "model the real return and re-run, or mark [U] — don't report a stub default.")
+        out["stubbed_returns"] = supplied
+
     reg_out = {}
     for name in spec.get("read_regs", []):
         key = name.lower()
@@ -1290,6 +1308,8 @@ def _selftest() -> int:
     assert r["ok"] and len(r["register_natives"]) == 1, r
     rn = r["register_natives"][0]
     assert rn["class"] == "com/ex/A" and rn["name"] == "myStr" and rn["signature"] == "(I)Z" and rn["fn_ptr"] == "0x10400", rn
+    # a fake_jni run must flag that it leaned on harness-supplied returns (not a faithful compute)
+    assert r["stubbed_returns"]["jni"] >= 1 and r["stubbed_returns"]["total"] >= 1, r.get("stubbed_returns")
 
     # 9) jni_stub_rets override wins even for a modelled slot (FindClass -> 0x77)
     find_hex = "f30300aa680240f9081940f900013fd6"  # mov x19,x0; ldr x8,[x19]; ldr x8,[x8,#0x30]; blr x8

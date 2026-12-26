@@ -25,6 +25,26 @@ results + status. It never invents data: an access to memory you didn't seed sto
 reports the fault address. **Verify every emulated value against the binary before reporting it**
 (`no_fabrication`); the spec + result is the reproducible evidence.
 
+**A clean `status: "ok"` is NOT proof the run was faithful.** Two failure modes look different:
+an **unmapped read faults** and announces itself (`status` ≠ `ok`, with `fault.addr`) — but a
+**stubbed `svc`/import/JNI call returns silently** (the default `0` unless you set
+`svc_stubs`/`jni_stub_rets`/`stub_calls`) and the run sails on to `ok` with a **hollow** result.
+The result reports **`stubbed_returns`** (counts of returns the harness *supplied* vs the target
+*computed*, by category: `svc`/`imports`/`jni`/`forced_calls`) plus the `jni_calls`/`import_calls`/
+`stub_calls` logs. **If your `read_regs`/result rides on any supplied return, the run is not
+faithful:** model the real value (`jni_stub_rets`/`svc_stubs`/`stub_calls`) and re-run, or mark it
+`[U]` and propose the dynamic step — **never report a stub default (e.g. a bare `0`) as the
+function's output.** (A result that only exists because you fed a fake input is the
+`steering_checkpoint` "faking inputs" trip.)
+
+**`fake_jni` is for *capturing* JNI interactions, not for *computing* a return.** Its product is
+`out["register_natives"]` (the decrypted `name`/`signature`/`fn_ptr`) and the `jni_calls` log — judge
+a `fake_jni` run by **what it captured**, never by what the emulated function returned. Unmodeled
+`JNIEnv` slots return `0` by design (and show up in `unmodeled_jni_slots_hit`): a function that just
+"returns 0" under `fake_jni` almost always rode on those stubs — that is **not** emulating it. To get
+a function's real computed output you must seed the JNI returns it consumes (or run a slice that
+doesn't depend on JNI at all).
+
 ## Build the spec from Ghidra
 Gather, from the decompiler/listing:
 1. **Code** — the byte range of the slice and its **load address** (`code.addr` = the real VMA, so
