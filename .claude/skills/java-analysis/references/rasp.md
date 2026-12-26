@@ -13,10 +13,12 @@ Loaded on demand from `java-analysis`. Assumes the SKILL.md tool table, triage s
 
 Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_search("<vendor>", topic="protectors")` — e.g. DexGuard/Guardsquare, Promon SHIELD, AppSealing, Build38, zimperium, freeRASP, RootBeer) and reading its profile short-cuts most of the hand-searching below.
 
+**The per-section lists below are a coverage checklist + illustrative examples — not an exhaustive or authoritative search set.** The specific indicator *values* (su paths, package names, props, ports, class names) are owned by the **KB** (current, obscure, product-specific) or, KB-less, by **your own reasoning about what each check must touch** — not by this file. So: search the KB-derived terms first; treat the literals here as examples to widen from, never a ceiling; never conclude a technique is absent because an example literal didn't hit (missing-content heuristic); and never report a literal as present without confirming it in the code.
+
 ---
 
 ## 1. Anti-debug
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - `Debug.isDebuggerConnected`, `Debug.waitingForDebugger`, `android.os.Debug`.
 - `ApplicationInfo.FLAG_DEBUGGABLE`, `ro.debuggable`, reading own `debuggable` flag.
 - `/proc/self/status` + `TracerPid`, `/proc/<pid>/status`, `ptrace` (usually native → `native-analysis`).
@@ -31,11 +33,10 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ---
 
 ## 2. Anti-root
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - su binaries: `/system/bin/su`, `/system/xbin/su`, `/sbin/su`, `/su/bin/su`, `which su`, `busybox`.
 - Build tags / props: `ro.build.tags`, `test-keys`, `ro.secure`, `ro.debuggable`.
-- Root managers / packages: `com.topjohnwu.magisk`, `eu.chainfire.supersu`, `com.noshufou.android.su`, `com.koushikdutta.superuser`, `de.robv.android.xposed.installer`.
-- Magisk specifics: `magisk`, `magiskhide`, `/sbin/.magisk`, unix socket names.
+- Root-manager packages & Magisk artifacts (e.g. Magisk `com.topjohnwu.magisk`, SuperSU; `magiskhide`, `/sbin/.magisk`, magisk socket names) — the KB carries the current package/artifact set; a package scan should compare against it, not a fixed list here.
 - Writable-system / `mount` checks (`/proc/mounts` for `/system` rw), SELinux state (`getenforce`, `/sys/fs/selinux/enforce`, `ro.boot.selinux`), ADB / developer options (`Settings.Global`/`Settings.Secure` `ADB_ENABLED`, `development_settings_enabled`).
 - `PackageManager.getInstalledPackages` scanning for root apps, the **RootBeer** library (`com.scottyab.rootbeer`), `Runtime.exec("su"/"which"/"getprop"/"mount")`.
 
@@ -50,10 +51,10 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ---
 
 ## 3. Anti-emulation
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - `Build.FINGERPRINT` / `MODEL` / `MANUFACTURER` / `PRODUCT` / `BRAND` / `DEVICE` / `HARDWARE` compared against `generic`, `goldfish`, `ranchu`, `sdk`, `emulator`, `vbox`, `genymotion`, `Android SDK built for x86`.
 - QEMU artifacts: `ro.kernel.qemu`, `ro.hardware` = `goldfish`/`ranchu`, `/dev/socket/qemud`, `/dev/qemu_pipe`, `/sys/qemu_trace`, `qemu.sf.lcd_density`.
-- Emulator telephony/identity: IMEI `000000000000000`, phone number `15555215554`, `android_id` all-zero, operator `Android`.
+- Emulator telephony/identity: fixed/placeholder IMEI, phone number, `android_id`, operator (e.g. the stock AOSP-emulator phone number) — KB has the exact value set.
 - Missing sensors / `SensorManager` enumeration, `/proc/cpuinfo` without real SoC, battery/temperature always fixed.
 
 **jadx queries:** code-search `Build.FINGERPRINT`, `goldfish`, `ranchu`, `ro.kernel.qemu`, `15555215554`, `genymotion`; `get_strings` for the same literals in resources.
@@ -65,7 +66,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ---
 
 ## 4. Anti-hook (Frida / Xposed)
-**Frida literals / symbols**
+**Frida vectors & example indicators** (examples, not the full set)
 - Ports / strings: `27042`, `27043`, `frida`, `frida-server`, `frida-agent`, `re.frida.server`, `LIBFRIDA`.
 - Memory scan: reading `/proc/self/maps` (or `/proc/<pid>/maps`) for `frida`/`gadget`/`linjector`.
 - Thread/pipe names: `gum-js-loop`, `gmain`, `gdbus`, `pool-frida`.
@@ -87,7 +88,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 5. Anti-tamper / integrity & signature verification
 **Why it matters here:** this is the category that **breaks after `apk-repack` resigns an APK** — resigning swaps the signing certificate, so any signature check will fire. Find these *before* repacking so you can predict (and, for authorized testing, neutralize) what will trip.
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - Signature check: `PackageManager.getPackageInfo(..., GET_SIGNING_CERTIFICATES)` (or legacy `GET_SIGNATURES`), `PackageInfo.signingInfo` / `.signatures`, `Signature.toByteArray`, then a `MessageDigest` (SHA-256/MD5) compared to a **hardcoded cert hash**.
 - Installer / anti-sideload: `getInstallerPackageName()` / `getInstallSourceInfo()` compared to `com.android.vending` (Play) or an allowlist.
 - Package identity: `getPackageName()` vs a hardcoded package; `applicationInfo.sourceDir` / `publicSourceDir`.
@@ -104,7 +105,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 6. Device / app attestation (Play Integrity, SafetyNet)
 **What:** server-backed integrity — the app asks Google (or a vendor) to attest device/app state and a **server** checks the verdict, so there's often no local boolean to flip; the real gate is remote.
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - Play Integrity API: `com.google.android.play.core.integrity`, `IntegrityManager`, `StandardIntegrityManager`, `IntegrityTokenRequest`, `requestIntegrityToken`, `integrityToken`.
 - SafetyNet (legacy): `com.google.android.gms.safetynet`, `SafetyNetClient`, `attest(`, `ctsProfileMatch`, `basicIntegrity`, `nonce`.
 - Vendor attestation SDKs (zimperium, Build38, Approov) — identify via `kb_search`.
@@ -120,7 +121,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 7. SSL pinning / network MITM & proxy/VPN detection
 **What:** transport-integrity hardening — the app refuses to talk through a MITM proxy (your interception setup) and may detect proxies/VPNs outright. Highly relevant for authorized testing: this is what blocks traffic capture.
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - **Pinning:** OkHttp `CertificatePinner` / `.add(` / `sha256/…`; `javax.net.ssl.X509TrustManager` + `checkServerTrusted`; `TrustManagerFactory`; `HttpsURLConnection.setSSLSocketFactory`; `okhttp3.CertificatePinner`; `network_security_config.xml` `<pin-set>`/`<pin>` (read via `get_android_manifest`/`get_resource_file`); Conscrypt; Volley/Retrofit custom `SSLContext`; Flutter (`ssl_pinning`), Cordova/Capacitor pinning plugins.
 - **User-CA distrust:** `<trust-anchors>` excluding `user` in NSC, or code rejecting user-store certs.
 - **Proxy / VPN:** `System.getProperty("http.proxyHost"/"http.proxyPort")`, `ProxyInfo`, `ConnectivityManager`/`NetworkCapabilities.TRANSPORT_VPN`, `NetworkInterface.getNetworkInterfaces()` scanning for `tun0`/`ppp0`/`tap`.
@@ -136,7 +137,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 8. Screen-capture / overlay / tapjacking
 **What:** UI-integrity defenses — block screenshots and screen recording of sensitive screens, and refuse touches delivered through an overlay (tapjacking / accessibility-driven fraud).
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - **Screenshot/record block:** `WindowManager.LayoutParams.FLAG_SECURE`, `getWindow().setFlags(FLAG_SECURE…)`, `setRecentsScreenshotEnabled(false)`; `MediaProjection`/`MediaProjectionManager` detection of active capture.
 - **Overlay / tapjacking:** `setFilterTouchesWhenObscured(true)`, `onFilterTouchEventForSecurity`, `MotionEvent.FLAG_WINDOW_IS_OBSCURED`/`FLAG_WINDOW_IS_PARTIALLY_OBSCURED`; detecting apps holding `SYSTEM_ALERT_WINDOW` (`Settings.canDrawOverlays`, scanning for overlay windows).
 
@@ -151,7 +152,7 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 9. Accessibility-service & input-method abuse detection
 **What:** banking/RASP apps detect hostile **accessibility services** (used for overlay-fraud and automation) and untrusted **IMEs/keyloggers**, and may refuse to run.
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - Accessibility: `AccessibilityManager.getEnabledAccessibilityServiceList`, `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, `Settings.Secure.ACCESSIBILITY_ENABLED`, allow/deny lists of service IDs.
 - Input method: `Settings.Secure.DEFAULT_INPUT_METHOD`, `InputMethodManager.getEnabledInputMethodList` checked against a safe-keyboard allowlist.
 - Automation cues: `UiAutomation`, `AccessibilityNodeInfo` abuse, injected-event detection (`MotionEvent`/`KeyEvent` source flags).
@@ -165,9 +166,9 @@ Many RASP products centralize these in one SDK; identifying it in step 0 (`kb_se
 ## 10. App cloning / multi-user / work-profile detection
 **What:** detect the app running as a **clone** (dual-app spaces, parallel-space, VirtualApp/`Parallel Space`/`Island`), under a secondary user, or in a work profile — a common fraud vector.
 
-**Literals / symbols**
+**Vectors & example indicators** (examples, not the full set — KB/reasoning owns it)
 - Data-dir / path identity: `getApplicationInfo().dataDir` / `getFilesDir()` not matching `/data/user/0/<pkg>` or `/data/data/<pkg>`; a `userId`/`uid` outside the primary user (`Process.myUserHandle`, `UserManager`).
-- Virtual-space artifacts: known container packages/paths (VirtualApp, `com.lbe.parallel`, `com.lody.virtual`), duplicated `/proc/self/maps` entries for two copies of the app, mismatched `packageName` vs `sourceDir` path.
+- Virtual-space artifacts: known container packages/paths (e.g. VirtualApp `com.lody.virtual`, Parallel Space) — KB carries the current container set — plus duplicated `/proc/self/maps` entries for two app copies, and mismatched `packageName` vs `sourceDir`.
 - Work profile: `DevicePolicyManager`, `UserManager.isManagedProfile`-style checks.
 
 **jadx queries:** code-search `dataDir`, `/data/user/`, `myUserHandle`, `UserManager`, `com.lody.virtual`, `com.lbe.parallel`, `isManagedProfile`; `get_xrefs_to_method` on the identity aggregator.
