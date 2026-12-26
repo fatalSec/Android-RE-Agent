@@ -9,9 +9,11 @@ CORE RULE — every finding is EVIDENCE-BACKED and MANUALLY REVIEWABLE. Each one
   1. Claim      — what it is, one or two lines.
   2. Location   — exact coordinates a reviewer can jump to (conventions below).
   3. Review     — the steps a human runs to reach it themselves in jadx / Ghidra / r2.
-  4. Evidence   — the VERBATIM tool output that proves it, captioned with the exact tool +
+  4. KB         — article citation if it matches/conflicts, else "no coverage" / "KB empty/absent"
+                  (required: the observable hook for kb_grounding — AGENTS.md -> Knowledge base).
+  5. Evidence   — the VERBATIM tool output that proves it, captioned with the exact tool +
                   arguments/query that produced it. Offsets / opcodes / FQNs byte-for-byte.
-  5. Confidence + provenance: [V: src] secondary · [I] inferred · [U] unverified
+  6. Confidence + provenance: [V: src] secondary · [I] inferred · [U] unverified
                   · [VS: ver] version-specific · [X: …] contradicted · [AI Synthesis] model
                   · [User] reported by the user, not yet confirmed by a tool.
                   A fact read directly from a tool on this target is "tool-confirmed" (no marker).

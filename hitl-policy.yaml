@@ -94,6 +94,9 @@ decisions:
           an obvious hardcoded-secret grep). If kb_* tools are registered but kb_health
           reports 0 articles, surface that ONCE as a provisioning gap, then proceed
           KB-less. Announce a lookup only when it changes the plan or returns a hit.
+          ENFORCEABLE HOOK: the trigger is a thought, not an action, so the gate is the
+          mandatory `KB:` line on every finding card / notes entry (AGENTS.md -> Reporting) —
+          a finding isn't complete without it. Full procedure: the knowledge-base skill.
 
   # ---- Workspace & scope ---------------------------------------------------
   # ---- Mid-analysis steering (the user can redirect a losing approach) -----
