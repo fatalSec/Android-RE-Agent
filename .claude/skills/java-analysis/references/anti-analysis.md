@@ -62,6 +62,7 @@ APKiD ("PEiD for Android", RedNaga) scans the APK's DEX with YARA rules and clas
 
 **Recovery**
 - Reconstruct the algorithm + key/table and decode the constants from the xref list to recover plain-text (this is how hidden `"su"`, `"frida"`, C2 URLs resurface). Writing a standalone decoder script for large volume is **`→ Decision point: adhoc_script`** (locked — ask first). If the decryptor lives in a `.so`, **`→ Pivot:`** `native-analysis/references/string-recovery.md` + `native-analysis/references/emulation.md` (`emu_tools.py`). Note `[I]` if you inferred rather than confirmed a value.
+  > **Planned (not yet integrated):** a **Dalvik/Smali emulator** that runs the in-DEX decryptor's smali offline to recover strings deterministically — the Java-layer analog of native `emu_tools.py` (Unicorn). Until it lands, there is **no** shipped Java decode helper: use hand-decode **+ verify** for byte-trivial schemes, pivot to native emulation when the decryptor is in a `.so`, or (for volume on an in-DEX cipher) the locked `adhoc_script` path with consent. Do not build a standalone Java decoder as a stand-in for this.
 - Watch for decoded values that are **class or method names** (e.g. `"android.telephony.TelephonyManager"`, `"getMethod"`): those feed reflective calls — hand them to §3 to reconstruct the hidden API. The same decryptor usually serves both plain strings and reflection targets.
 
 **KB cross-check:** `kb_search("string decryption <packer>")`, `kb_search("XOR string decryptor")`.
