@@ -27,7 +27,7 @@ Static Java/Smali analysis through the `jadx-headless` MCP, which reads the APK 
 
 ### 1. Triage sequence (do this first)
 Resolve the opening decision points (**`→ prior_workspace_exists`**, **`→ analysis_plan`**), then open the APK with cheap, metadata-only calls before any decompile:
-1. `load_apk`, then `status` to confirm it loaded.
+1. `load_apk`, then `status` to confirm **this APK** loaded (check the path/SHA-256, not just "loaded"). The `jadx-headless` backend persists across sessions, so on `prior_workspace_exists → fresh` it may still hold a prior run's project — `load_apk` **this** target and verify `status` reports it; never analyze a project you didn't load this session.
 2. `get_app_info` — package, versionName, min/targetSdk, and **permissions** (flag dangerous/custom ones; a low `minSdkVersion` is itself a red flag — see quick-wins).
 3. `get_android_manifest` (slice with `section=`) — exported components, custom schemes, `networkSecurityConfig`, `debuggable`.
 4. `get_main_activity_class` / `get_main_application_classes_names` — entry points.

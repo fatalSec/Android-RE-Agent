@@ -130,9 +130,15 @@ decisions:
           the top of a fresh "analyze this APK" flow. Existing notes/artifacts/harnesses are
           the trigger to ask, NOT permission to reuse; "the user is obviously continuing" is
           not the answer. This is the gate the resume path skipped.
+          FRESH RESETS ENGINE STATE TOO, not just the folder: the ghidra-mcp / jadx-headless
+          backends persist imported programs/projects ACROSS sessions. On `fresh`, import the
+          target into a NEW Ghidra project under the new <ws>/ghidra/ and operate ONLY on the
+          program(s) you import this session; any program/project already loaded in the backend
+          that you did not import this session is STALE/FOREIGN (often a prior run's artifact,
+          e.g. a *_dec.so) — do not analyze it.
     options:
       - reuse    # continue from the existing notes.md and artifacts
-      - fresh    # start clean; archive the old folder to <name>_analysis.<date> (never delete)
+      - fresh    # start clean; archive the old folder to <name>_analysis.<date> (never delete) + new Ghidra project, ignore stale loaded programs
       - compare  # read the old notes but run a new pass alongside
     recommend_fresh_if: "APK SHA-256 differs from the one recorded in notes.md"
 
