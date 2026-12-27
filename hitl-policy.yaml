@@ -136,11 +136,52 @@ decisions:
       - compare  # read the old notes but run a new pass alongside
     recommend_fresh_if: "APK SHA-256 differs from the one recorded in notes.md"
 
+  # ---- Recon -> plan -> review -> execute (front of every substantive task) --
+  analysis_plan:
+    handling: ask
+    default: proposed
+    locked: false
+    summary: A substantive, open-ended analysis request ("analyze this APK", "find the
+             string decryptor", "map the native layer") is about to begin — anything
+             beyond a one-off lookup — before the first analysis/execution step runs.
+    note: |
+      Recon FIRST, then plan, then execute — never plan a target blind.
+        1. Bounded, READ-ONLY recon only: jadx triage, Ghidra exports/strings/entropy,
+           manifest. Recon must NOT cross a locked gate (no modify / adhoc_script /
+           network / dynamic). It only tells you what the target is so the plan is real.
+        2. Write the plan to <ws>/plan.md from templates/analysis-plan.md. This is the
+           AGENT's durable copy (survives compaction) — NOT a file the user opens.
+        3. Present the plan IN CHAT: numbered, STABLE-id steps grouped by phase, each
+           flagged if it will hit a locked/expensive decision. This doubles as advance
+           notice of the consent each step will need.
+        4. The user reviews IN CHAT by step id — "2: skip", "4: also check X",
+           "ok except 3". THAT is the inline comment; the user never edits plan.md.
+           Transcribe each comment into plan.md, replay the revised plan showing what
+           changed, and re-confirm.
+        5. Only then execute. ENFORCEABLE HOOK: no analysis step runs until plan.md
+           exists AND the user has signalled go. Log the approval in notes.md Decisions.
+      A logged/approved plan is a RECORD, not standing authorization: every locked step
+      inside it is still re-asked at its own gate when reached (adhoc_script,
+      modify_target, ...). This decision SUBSUMES analysis_scope — the plan states the
+      scope. Scope it like analysis_scope: a trivial one-off ("what's the package
+      name?") skips the whole cycle. The plan sets direction; findings_checkpoint
+      re-steers mid-flight as evidence lands. Ground the plan with the knowledge-base
+      skill (kb_grounding) before proposing it.
+    options:
+      - proposed   # user approved as-is -> execute the plan
+      - revised    # incorporate the user's step comments, replay, then execute
+      - targeted   # user narrows to specific steps / areas only
+      - skip       # trivial one-off request — no plan needed, proceed directly
+
   analysis_scope:
     handling: ask
     default: full
     locked: false
     summary: A broad request ("analyze this APK") with no stated scope.
+    note: Subsumed by `analysis_plan` for any substantive request — the plan states the
+          scope, so resolve it THERE. This standalone full-vs-targeted choice is only the
+          quick path for a request too small to warrant a full recon+plan cycle but still
+          ambiguous on breadth.
     options:
       - full      # triage + quick-wins + RASP + anti-analysis + native
       - targeted  # only the areas the user names

@@ -25,7 +25,8 @@ templates/analysis-report.md.
 ## Decisions
 <!-- Every HITL decision point reached (asked or auto-resolved), so a later session can PROPOSE the
      same choice instead of re-deciding differently — ask/locked decisions are still re-asked. See AGENTS.md -> Decision policy. -->
-- <YYYY-MM-DD> `analysis_scope` → <full|targeted: areas> (<asked|auto>)
+- <YYYY-MM-DD> `analysis_plan` → <proposed|revised|approved>; plan.md P1–Pn (<revisions from chat>) (<asked>)
+- <YYYY-MM-DD> `analysis_scope` → <full|targeted: areas> (<asked|auto; subsumed by analysis_plan when a plan was made>)
 - <YYYY-MM-DD> `prior_workspace_exists` → <reuse|fresh|compare> (<asked|auto>)
 
 ## Resolved map (obfuscated → meaning)

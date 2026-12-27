@@ -17,9 +17,9 @@ Static analysis of native libraries through `ghidra-mcp` (`bethington/ghidra-mcp
 - **Just-in-time engine check.** Check `ghidra-mcp` only when native analysis is actually required, at the start of that branch — an install attaches only after a session restart, so surface any blocker before the deep work, not mid-analysis. **Registry first:** if the `ghidra-mcp` tools are in your active registry, use them; only if absent, run `doctor` (*Failure handling*).
 
 ## Decision points (`hitl-policy.yaml`)
-> **These markers are reminders, not the trigger — read `AGENTS.md` → *Enforcement: decision points are gates*.** A decision fires whenever its `summary` matches what you are about to do, even on a narrow/resume request that skips this workflow. Run the **session-start gate** (`authorization_unclear` → `prior_workspace_exists` → `analysis_scope`) before the first target-touching action of *every* session, resumed ones included. Locked-decision consent is **per-session**: re-ask `adhoc_script` before running a harness each session, even one a prior session wrote and marked "approved" — a note in a file is not approval.
+> **These markers are reminders, not the trigger — read `AGENTS.md` → *Enforcement: decision points are gates*.** A decision fires whenever its `summary` matches what you are about to do, even on a narrow/resume request that skips this workflow. Run the **session-start gate** (`authorization_unclear` → `prior_workspace_exists` → `analysis_plan`) before the first target-touching action of *every* session, resumed ones included. Locked-decision consent is **per-session**: re-ask `adhoc_script` before running a harness each session, even one a prior session wrote and marked "approved" — a note in a file is not approval.
 
-- **Before touching the target:** **`→ Decision point: prior_workspace_exists`** (reuse / fresh / compare) and **`→ Decision point: analysis_scope`** (full / targeted).
+- **Before touching the target:** **`→ Decision point: prior_workspace_exists`** (reuse / fresh / compare) and **`→ Decision point: analysis_plan`** (recon read-only, then propose the plan in chat by step id and wait for go — subsumes scope).
 - **`→ Decision point: expensive_step` (auto)** — importing a large `.so`, a long emulation run: announce it.
 - **`→ Decision point: optional_tool_install` (ask)** — a missing CLI helper (`checksec`, `llvm`/`binutils`) or Unicorn: install / path / skip.
 - **`→ Decision point: split_apk_merge` (ask)** — the libs live in a config split.
@@ -29,7 +29,7 @@ Static analysis of native libraries through `ghidra-mcp` (`bethington/ghidra-mcp
 
 ## Workflow
 
-> **Before touching the target**, resolve **`→ prior_workspace_exists`** and **`→ analysis_scope`**. Importing a large `.so` is **`→ expensive_step`** (announce it).
+> **Before touching the target**, resolve **`→ prior_workspace_exists`** and **`→ analysis_plan`**. Importing a large `.so` is **`→ expensive_step`** (announce it).
 
 ### 1. Get the target libraries (reuse before extracting)
 Ghidra needs the `.so` as a file on disk.
