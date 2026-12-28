@@ -257,6 +257,32 @@ decisions:
              search of a large APK, importing a large .so into Ghidra.
     note: Proceed, but announce the step and a rough cost first.
 
+  # ---- Emulation environment seeding ---------------------------------------
+  emu_env_seed:
+    handling: ask
+    default: skip_or_patch
+    locked: false
+    summary: Emulated native code reads its environment (opens/reads a file via openat/read —
+             /proc/self/maps, /proc/self/status, an app cache or journal — or an env syscall)
+             and the run needs seeded content to get past it, OR emu_tools.py reported
+             status "halted" (the code self-terminated via abort/exit/kill — usually an
+             anti-tamper reaction to an unseeded environment).
+    note: emu_tools.py provides the MECHANISM (the `files` virtual-file layer + clean "halted"
+          stops); WHAT to feed is this decision, and it is the user's. The fix is NOT to invent
+          content silently — that is faking environment data to pass a check, which
+          `steering_checkpoint` and `no_fabrication` both forbid. Run once, read the result's
+          `files`/`halt` to see exactly which path/syscall it stopped on, then ask the user to
+          choose. Record what they chose in notes.md Decisions.
+    options:
+      - seed_fake      # user supplies fabricated content/path for the file(s) (files: {bytes_hex|file})
+      - seed_capture   # user points files: at a REAL captured copy of the file
+      - skip_or_patch  # benign files_default (enoent/empty), or Ghidra-patch the check and re-run
+    note2: If the check gates a VALUE the code later uses (a key derived from file content),
+           not just a branch, and that value cannot be known statically, say so — it is
+           runtime-only; propose concrete device steps rather than fabricating. Cross-refs
+           references/emulation.md (environment-seeding), references/rasp.md (anti-tamper),
+           no_fabrication, steering_checkpoint.
+
   # ---- Tooling installs (consent) ------------------------------------------
   optional_tool_install:
     handling: ask

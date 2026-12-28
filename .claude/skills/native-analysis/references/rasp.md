@@ -29,6 +29,8 @@ Loaded on demand from `native-analysis`. Assumes the SKILL.md triage, the Ghidra
 - **Report** — send a verdict to a backend (socket/HTTP); the app keeps running but is flagged server-side.
 - Infinite loop / `while(1)`, or a fake "success" path that returns wrong data.
 
+**Resolving a check's verdict by running it** — to confirm what a gate decides, emulate the slice (`emulation.md`). Many native checks **read an environment file** (`/proc/self/maps`, `/proc/self/status`, an app journal) and `abort`/`kill` on a mismatch; under emulation that shows up as `status: "halted"` with `out["halt"].last_file`. Feeding that file realistic content is the **`→ Decision point: emu_env_seed`** (seed fake / seed a real capture / skip-or-patch) — see `emulation.md` → "Emulated code that reads its environment". Never fabricate the content silently to force a pass.
+
 ---
 
 ## 1. Anti-debug

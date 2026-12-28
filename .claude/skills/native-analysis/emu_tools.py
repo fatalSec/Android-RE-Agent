@@ -12,8 +12,10 @@ The split, deliberately:
     symbol-based JUMP_SLOT/GLOB_DAT/ABS64 → a per-import return-stub arena so imported calls
     don't crash), seed registers / stack / a thread pointer (TPIDR), provide a fake
     JavaVM/JNIEnv vtable to capture RegisterNatives, handle unpack syscalls and per-syscall
-    stubs, distinguish svc from brk/bkpt traps by interrupt number, enforce caps, and read
-    back registers/memory.
+    stubs, serve a seedable virtual file for openat/read (so env self-checks read the
+    content you choose, not garbage) and stop cleanly on a self-terminate (abort/exit/kill),
+    distinguish svc from brk/bkpt traps by interrupt number, enforce caps, and read back
+    registers/memory. WHAT to feed those files is JUDGMENT (the `emu_env_seed` decision).
 
 Everything here is GENERIC: nothing is specialised to any one target. You point it at an
 arbitrary `.so` and a start address; the mechanics are driven entirely by the ELF and your
@@ -55,6 +57,13 @@ SPEC (JSON, from --spec FILE or stdin):
   "svc_stubs": {"56":"0x3"},                           // per-syscall return override (w8/r7)
   "svc_mode": "unpack",                                // bump-alloc mmap/mprotect/munmap/madvise
   "stub_brk": false,                                   // keep false to stop cleanly on brk/bkpt
+
+  // Lean VFS — seed what openat/read see so env self-checks don't read garbage & abort.
+  // What to feed is the `emu_env_seed` policy decision (ask the user first). abort/exit/
+  // kill/__stack_chk_fail stop the run cleanly ("status":"halted") naming the last file read.
+  "files": {"/proc/self/maps": {"file":"/abs/fake_maps.txt"},
+            "/data/.../x.jrn": {"bytes_hex":"ff43.."}, "/system/bin/su": "enoent"},
+  "files_default": "enoent",                           // unlisted path: "enoent" | "empty"
 
   "stub_calls": [{"addr":"0x..","ret":"0x0"}],         // force-return at a callee; args logged
   "trace": false,
@@ -132,6 +141,31 @@ _UNPACK_SYSCALLS = {
     "thumb": {"mmap": 192, "mprotect": 125, "munmap": 91, "madvise": 220},
 }
 MAP_FIXED = 0x10  # Linux mmap flags bit (arch-independent on arm/arm64)
+
+# Lean VFS + process-control syscalls (verified against svc_tools.py). These let emulated
+# code that inspects its environment (open/read a file, uname, then abort/kill on mismatch)
+# read content the USER seeds, and let a self-terminate stop the run cleanly + legibly,
+# instead of the code reading garbage and crashing. WHAT to feed is the `emu_env_seed`
+# policy decision — this layer is only the mechanism.
+_FILE_SYSCALLS = {
+    "arm64": {"openat": 56, "openat2": 437, "read": 63, "pread64": 67, "close": 57, "lseek": 62},
+    "arm32": {"open": 5, "openat": 322, "openat2": 437, "read": 3, "pread64": 180, "close": 6, "lseek": 19},
+}
+_FILE_SYSCALLS["thumb"] = _FILE_SYSCALLS["arm32"]
+_HALT_SYSCALLS = {
+    "arm64": {"exit": 93, "exit_group": 94, "kill": 129, "tkill": 130, "tgkill": 131},
+    "arm32": {"exit": 1, "exit_group": 248, "kill": 37, "tkill": 238, "tgkill": 268},
+}
+_HALT_SYSCALLS["thumb"] = _HALT_SYSCALLS["arm32"]
+# Imported libc functions that never return (terminate the process). Emulation stops
+# cleanly AT the call instead of letting a noreturn stub fall through into garbage.
+_HALT_IMPORTS = frozenset({
+    "abort", "exit", "_exit", "_Exit", "__stack_chk_fail",
+    "__assert", "__assert2", "__assert_fail", "__fortify_fatal",
+})
+_ASSERT_LIKE = frozenset({"abort", "__stack_chk_fail", "__assert", "__assert2",
+                          "__assert_fail", "__fortify_fatal"})
+ENOENT = 2
 
 
 def _reexec_into_tools_venv_if_needed() -> None:
@@ -760,6 +794,7 @@ def run(spec: dict) -> dict:
         "fault": None, "intr": None, "trace": [], "trace_cap_hit": False,
         "svc": [], "svc_counts": {}, "mmap_cursor": _i(spec.get("mmap_arena", 0x68000000)),
         "mmap_ops": [], "stub_calls": [], "import_calls": [],
+        "halt": None, "files": {"opened": [], "unseeded": []},
     }
 
     # 3) Hooks
@@ -779,6 +814,37 @@ def run(spec: dict) -> dict:
     default_svc_ret = _i(spec.get("svc_ret", 0))
     nr_key = regs[_nr_reg(arch)]
     unpack_nrs = _UNPACK_SYSCALLS[arch]
+
+    # Lean virtual-file layer (the `emu_env_seed` mechanism). `files` maps an exact path to
+    # what the code should read there: {"bytes_hex": "..."} / {"file": "/abs"} to seed
+    # content, "empty" to open but read nothing (EOF), or "enoent" to fail the open. A path
+    # not in `files` falls back to `files_default` ("enoent" by default, or "empty"). The
+    # agent must have resolved the emu_env_seed decision with the user before seeding fake
+    # content — this code does not decide what is realistic.
+    vfs_spec = spec.get("files", {}) or {}
+    files_default = str(spec.get("files_default", "enoent")).lower()
+    file_nrs = _FILE_SYSCALLS[arch]
+    halt_nrs = _HALT_SYSCALLS[arch]
+    _fds: dict[int, dict] = {}
+    _next_fd = [3]
+    _MASK = (1 << (64 if arch == "arm64" else 32)) - 1
+
+    def _vfs_lookup(path: str):
+        """(found, data) for an opened path, honouring `files` then `files_default`."""
+        prov = vfs_spec.get(path, "\0default")
+        if prov == "\0default":
+            prov = files_default
+        if prov == "enoent":
+            return (False, b"")
+        if prov == "empty":
+            return (True, b"")
+        if isinstance(prov, dict):
+            return (True, _load_bytes(prov))
+        raise ValueError(f"files[{path!r}] must be a dict (bytes_hex/file), 'empty', or 'enoent'")
+
+    def _last_env_path():
+        touched = state["files"]["opened"] or state["files"]["unseeded"]
+        return touched[-1].get("path") if touched else None
 
     def _advance_past_trap(uc_):
         pc = uc_.reg_read(regs["pc"])
@@ -841,6 +907,65 @@ def run(spec: dict) -> dict:
             if nr == unpack_nrs["madvise"]:
                 uc_.reg_write(ret_key, 0)
                 return
+
+        # Lean VFS: file I/O the code uses to inspect its environment (seeded via `files`).
+        if nr in file_nrs.values():
+            a = [uc_.reg_read(regs[arg_names[i]]) for i in range(4)]
+            if nr in (file_nrs.get("openat"), file_nrs.get("openat2"), file_nrs.get("open")):
+                path = _read_cstr(uc_, a[0] if nr == file_nrs.get("open") else a[1]) or ""
+                found, data = _vfs_lookup(path)
+                if found:
+                    fd = _next_fd[0]
+                    _next_fd[0] += 1
+                    _fds[fd] = {"path": path, "data": data, "pos": 0}
+                    uc_.reg_write(ret_key, fd)
+                    state["files"]["opened"].append({"path": path, "fd": fd, "len": len(data)})
+                    state["svc"].append({"kind": "svc", "nr": nr, "pc": hex(pc), "name": "openat",
+                                         "path": path, "ret": fd, "served": len(data)})
+                else:
+                    uc_.reg_write(ret_key, (-ENOENT) & _MASK)
+                    if path not in [u["path"] for u in state["files"]["unseeded"]]:
+                        state["files"]["unseeded"].append({"path": path, "ret": "-ENOENT"})
+                    state["svc"].append({"kind": "svc", "nr": nr, "pc": hex(pc), "name": "openat",
+                                         "path": path, "ret": "-ENOENT (unseeded)"})
+                return
+            if nr in (file_nrs.get("read"), file_nrs.get("pread64")):
+                fd, buf, cnt = a[0], a[1], a[2]
+                f = _fds.get(fd)
+                if f is None:
+                    uc_.reg_write(ret_key, 0)  # unknown fd → EOF, never derail
+                else:
+                    pos = a[3] if nr == file_nrs.get("pread64") else f["pos"]
+                    chunk = f["data"][pos:pos + cnt]
+                    if chunk:
+                        uc_.mem_write(buf, bytes(chunk))
+                    if nr != file_nrs.get("pread64"):
+                        f["pos"] = pos + len(chunk)
+                    uc_.reg_write(ret_key, len(chunk))
+                return
+            if nr == file_nrs.get("close"):
+                _fds.pop(a[0], None)
+                uc_.reg_write(ret_key, 0)
+                return
+            if nr == file_nrs.get("lseek"):
+                f = _fds.get(a[0])
+                if f is None:
+                    uc_.reg_write(ret_key, (-ENOENT) & _MASK)
+                else:
+                    off = a[1] - (1 << 64) if a[1] >= (1 << 63) else a[1]
+                    base = {0: 0, 1: f["pos"], 2: len(f["data"])}.get(a[2], 0)
+                    f["pos"] = max(0, base + off)
+                    uc_.reg_write(ret_key, f["pos"])
+                return
+
+        # Process-control syscalls: stop cleanly + labelled (usually an anti-tamper reaction).
+        if nr in halt_nrs.values():
+            name = next(k for k, v in halt_nrs.items() if v == nr)
+            state["halt"] = {"kind": name, "via": f"syscall {nr} ({name})", "pc": hex(pc),
+                             "last_file": _last_env_path()}
+            state["svc"].append({"kind": "svc", "nr": nr, "pc": hex(pc), "name": name, "halt": True})
+            uc_.emu_stop()
+            return
 
         if want_svc:
             uc_.reg_write(ret_key, default_svc_ret)
@@ -994,9 +1119,17 @@ def run(spec: dict) -> dict:
                 _handle_jni_env(uc_, env_stub_map[base])
                 return
             if import_stub_names and base in import_stub_names:
+                sym = import_stub_names[base]
                 if len(state["import_calls"]) < MAX_CALL_LOG:
-                    state["import_calls"].append({"symbol": import_stub_names[base],
+                    state["import_calls"].append({"symbol": sym,
                                                   "args": _args(uc_), "caller_lr": hex(uc_.reg_read(lr_key))})
+                if sym in _HALT_IMPORTS:
+                    # noreturn libc call — stop cleanly rather than let a 0-stub fall through.
+                    state["halt"] = {"kind": "abort" if sym in _ASSERT_LIKE else sym,
+                                     "via": f"import {sym}", "pc": hex(address),
+                                     "last_file": _last_env_path()}
+                    uc_.emu_stop()
+                    return
                 _ret_from(uc_, 0)
                 return
             if address in stubs or base in stubs:
@@ -1028,6 +1161,16 @@ def run(spec: dict) -> dict:
     end_pc = uc.reg_read(regs["pc"])
     if state["fault"] and status == "ok":
         status = "unmapped-access"
+    if state.get("halt") and status == "ok":
+        h = state["halt"]
+        status = "halted"
+        err = (f"emulated code self-terminated via {h['via']} at {h['pc']}"
+               + (f", right after reading {h['last_file']!r}" if h.get("last_file") else "")
+               + ". This is usually an anti-tamper/anti-analysis reaction to an unseeded "
+                 "environment, not an engine failure. Resolve the `emu_env_seed` decision with "
+                 "the user: seed the file(s) it reads via \"files\" (fabricated content or a real "
+                 "capture), set a benign \"files_default\", or patch/skip the check in Ghidra and "
+                 "re-run. See references/emulation.md.")
     if state["intr"] and status in ("ok",):
         status = "interrupt"
         err = f"stopped at {state['intr']['kind']} ({state['intr']['pc']}) — set stub_brk/stub_svc or inspect handler"
@@ -1044,6 +1187,10 @@ def run(spec: dict) -> dict:
         out["fault"] = state["fault"]
     if state["intr"]:
         out["intr"] = state["intr"]
+    if state.get("halt"):
+        out["halt"] = state["halt"]
+    if state["files"]["opened"] or state["files"]["unseeded"]:
+        out["files"] = state["files"]
     if reloc_report is not None:
         out["relocs_applied"] = reloc_report
     if state["svc"]:
@@ -1337,6 +1484,34 @@ def _selftest() -> int:
     r = run({"arch": "thumb", "code": {"addr": "0x10000", "bytes_hex": "0720"},
              "start": "0x10000", "count": 1, "read_regs": ["r0"]})
     assert r["ok"] and r["regs"]["r0"] == "0x7", r
+
+    # 13) lean VFS: openat('/x') then read(fd, buf, 4) serves the seeded bytes into buf.
+    #     mov w8,#56; svc ; mov x1,x21(buf) ; mov x2,#4 ; mov w8,#63 ; svc
+    vfs_hex = "08078052" "010000d4" "e10315aa" "820080d2" "e8078052" "010000d4"
+    r = run({"arch": "arm64", "code": {"addr": "0x10000", "bytes_hex": vfs_hex},
+             "maps": [{"addr": "0x30000", "size": "0x1000", "perms": "rw"},
+                      {"addr": "0x31000", "size": "0x1000", "perms": "rw"}],
+             "mem": [{"addr": "0x30000", "bytes_hex": b"/x\x00".hex()}],
+             "regs": {"x1": "0x30000", "x21": "0x31000"},
+             "files": {"/x": {"bytes_hex": "41424344"}},
+             "start": "0x10000", "stop": "0x10018", "count": 10,
+             "read_regs": ["x0"], "read_mem": [{"addr": "0x31000", "size": 4}]})
+    assert r["ok"] and r["regs"]["x0"] == "0x4", r
+    assert r["mem"][0]["hex"] == "41424344", r
+    assert r["files"]["opened"][0]["path"] == "/x" and r["files"]["opened"][0]["len"] == 4, r
+
+    # 13b) an unseeded path returns -ENOENT and is recorded, never derailing the run.
+    r = run({"arch": "arm64", "code": {"addr": "0x10000", "bytes_hex": "08078052010000d4"},
+             "maps": [{"addr": "0x30000", "size": "0x1000", "perms": "rw"}],
+             "mem": [{"addr": "0x30000", "bytes_hex": b"/proc/self/maps\x00".hex()}],
+             "regs": {"x1": "0x30000"}, "start": "0x10000", "count": 2, "read_regs": ["x0"]})
+    assert r["ok"] and r["regs"]["x0"] == hex((-ENOENT) & ((1 << 64) - 1)), r
+    assert r["files"]["unseeded"][0]["path"] == "/proc/self/maps", r
+
+    # 14) a self-terminate (kill syscall, w8=129) stops cleanly as status "halted".
+    r = run({"arch": "arm64", "code": {"addr": "0x10000", "bytes_hex": "28108052010000d4"},
+             "start": "0x10000", "count": 2})
+    assert not r["ok"] and r["status"] == "halted" and r["halt"]["kind"] == "kill", r
 
     print("selftest OK")
     return 0
