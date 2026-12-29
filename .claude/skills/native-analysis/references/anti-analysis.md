@@ -1,17 +1,16 @@
 # Native Anti-Analysis & Obfuscation Playbook (`.so`)
 
-Loaded on demand from `native-analysis`. Assumes the SKILL.md triage, the Ghidra-bridge prerequisite, and KB-grounding rules. Ghidra (`ghidra-mcp`) gives disassembly / decompilation / xrefs; the **resolution** steps below need tools Ghidra does not provide. The `llm-re-wiki` KB is **optional** — when its `kb_*` tools aren't registered, skip every KB step here and rely on direct analysis. Write any files only into the target workspace beside the APK (`<apk-dir>/<apk-name>_analysis/`, see `AGENTS.md`), never into the agent home.
+Loaded on demand from `native-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`. Ghidra gives disassembly/decompilation/xrefs; resolution uses unidbg/z3/SiMBA.
 
 **KB first (when the KB is registered).** Before resolving syscalls, decryptors, or obfuscation by hand, invoke the `knowledge-base` skill for the technique/architecture — `kb_search("arm64 syscall table")`, `kb_search("svc 0 arm64")`, `kb_search("string decryption <packer>")`, `kb_search("control flow flattening <protector>")`, `kb_search("<vendor>", topic="protectors")`. The KB often holds the full syscall table, known SVC stubs, documented decryptor shapes, and protector-specific CFF/MBA patterns — use them to drive the analysis instead of rediscovering them. (KB not registered → proceed with the Ghidra-driven steps below.)
 
 **External tooling (not `ghidra-mcp`) — `→ Decision point: optional_tool_install`.** Emulation and MBA/SMT solving run via Bash on bytes/addresses/registers you extract from Ghidra:
-- **Unicorn Engine** (`pip install unicorn`) — concrete CPU emulation of a block/function (opaque predicates, CFF, indirect branches, string decryptors). **Driven by the `emu_tools.py` harness — see `references/emulation.md`; don't hand-write Unicorn Python.**
+- **unidbg** — concrete CPU emulation of a block/function/`JNI_OnLoad` with a real Android environment (opaque predicates, CFF, indirect branches, string decryptors, dynamic bindings). **Authored as a harness — see `references/unidbg-harness.md`; don't hand-write a Unicorn script.** Provisioned by `install.sh`.
 - **z3** (`pip install z3-solver`) — SMT: prove equivalence / simplify MBA.
 - **SiMBA** (`DenuvoSoftwareSolutions/SiMBA`, from source) — fast linear-MBA simplifier.
-- **gooMBA / gooMBA++** — MBA simplifier (Hex-Rays/IDA plugin; use if you have IDA — for a Ghidra flow prefer z3/SiMBA).
 Resolve a missing one via the Decision policy (install / path / skip). A long emulation or build run is also **`→ Decision point: expensive_step`** (announce it). If one is unavailable, say what that blocks and fall back to static decompiler reasoning where you can.
 
-**Emulation method (shared by opaque predicates / CFF / indirect branches / string decryptors) → full procedure in `references/emulation.md`.** The split: *you* decide the slice, its start/stop, the register/memory state to seed, and what the result means (judgment from Ghidra); the **`emu_tools.py`** harness does the mechanics (map at the real VMA, seed, stub `svc`/`bl`, run under caps, read back) from a JSON spec. Emulate the *smallest* self-contained slice. Honest limit: a slice that reads global/heap/TLS state you didn't seed won't emulate faithfully — the harness stops at the unmapped access and reports the address (seed it and re-run); if it can't be seeded statically, say so and propose the dynamic step. Never trust (or report) an emulated value you didn't verify against the binary.
+**Emulation method (shared by opaque predicates / CFF / indirect branches / string decryptors) → full procedure in `references/unidbg-harness.md`.** The split: *you* decide what to run (a function, a slice, or `JNI_OnLoad`), the input/state, and what the result means (judgment from Ghidra); the **unidbg harness** does the mechanics — a maintained loader, real `libc`/Dalvik VM, syscalls and a virtual filesystem — so you rarely hand-seed state. Run the *smallest* self-contained unit. Honest limit: when the code reads environment state (a file, a property, a device value), that's the **`→ Decision point: emu_env_seed`** — seed a real/fake value or skip (patch the check); if it can't be seeded statically, say so and propose the dynamic step. Never trust (or report) an emulated value you didn't verify against the binary.
 
 ---
 
@@ -20,14 +19,14 @@ Resolve a missing one via the Decision policy (install / path / skip). A long em
 
 **Find:** Ghidra — functions with tight loops over a byte/dword array doing `eor`/`add`/`sub` and writing to a stack buffer; xrefs from many call sites into one small routine (the decryptor); large `.rodata`/`.data` blobs of high entropy.
 
-**Recover → full procedure in `references/string-recovery.md`** (every scheme — XOR/ARX/S-box/block/keystream/stack-string/encoding/packed — with its recovery route). In short: read the decryptor if byte-trivial (and **verify**); otherwise **emulate the real decryptor** (`references/emulation.md`) — seed ct pointer + key + len, dump the output buffer — never reimplement the cipher. Enumerate call-site args and batch-decode. Device/runtime-keyed strings are the static boundary → propose the dynamic step, don't guess. Mark `[I]`/`[U]` if inferred.
+**Recover → full procedure in `references/string-recovery.md`** (every scheme — XOR/ARX/S-box/block/keystream/stack-string/encoding/packed — with its recovery route). In short: read the decryptor if byte-trivial (and **verify**); otherwise **run the real decryptor under a unidbg harness** (`references/unidbg-harness.md`) — call it with a real input, read back the output buffer — never reimplement the cipher. Enumerate call-site args and batch-decode. Device/runtime-keyed strings are the static boundary → propose the dynamic step, don't guess. Mark `[I]`/`[U]` if inferred.
 
 **KB:** `kb_search("<protector> string encryption")`, `kb_search("stack string obfuscation arm64")`.
 
 ## 2. Direct syscalls (SVC) — identify & resolve
 Protectors issue inline **`SVC`** to bypass libc hooks (Frida on `openat`/`ptrace`). `svc #0` = `0xd4000001`.
 
-**Enumerate every `svc` site with the engine — don't scan bytes by hand.** Load the `analysis` tool group and use `search_instructions("svc")` (matches the mnemonic, so it catches `svc #N` for any immediate — preferred); `search_byte_patterns` is the fallback (`01 00 00 d4` arm64, `00 00 00 ef` arm32, `00 df` thumb — a raw pattern only catches the exact `svc #0` encoding). That gives the full site list to answer "which functions are reached via `svc`." Do **not** write a disassembly/byte scanner for this — finding `svc` and tracing `w8`/`r7` is instruction-search + data-flow, which `ghidra-mcp` (and `emu_tools.py` for the hard case) already do (`AGENTS.md` Rule 8).
+**Enumerate every `svc` site with the engine — don't scan bytes by hand.** Load the `analysis` tool group and use `search_instructions("svc")` (matches the mnemonic, so it catches `svc #N` for any immediate — preferred); `search_byte_patterns` is the fallback (`01 00 00 d4` arm64, `00 00 00 ef` arm32, `00 df` thumb — a raw pattern only catches the exact `svc #0` encoding). That gives the full site list to answer "which functions are reached via `svc`." Do **not** write a disassembly/byte scanner for this — finding `svc` and tracing `w8`/`r7` is instruction-search + data-flow, which `ghidra-mcp` (and a unidbg harness for the hard case) already do (`AGENTS.md` Rule 8).
 
 **Fetch the syscall table from the KB** (authoritative, per-arch): `kb_search("arm64 syscall table")` / `kb_read` the article, and `kb_search("<syscall name>")` for RASP usage. **Map a resolved number deterministically — never from memory** — with the local resolver. It carries the **complete** arm64 (asm-generic) and arm32 (EABI) tables, generated from the kernel syscall tables, so it won't guess; an unknown number means reserved/unassigned or newer than its snapshot:
 ```bash
@@ -38,7 +37,7 @@ The syscalls native RASP leans on — by **name**, since `svc_tools.py` resolves
 
 **Resolve (ARM64):** nr in `w8`/`x8`, args `x0`–`x5`, return `x0`. 1) enumerate every `svc` (above); 2) for each, look at how `w8` reaches it and **classify**:
    - **Plain** — a constant `mov w8,#N` (or `mov x8,#N`) dominates the `svc` with nothing in between touching `w8`: read `N` straight from Ghidra and resolve it with `svc_tools.py nr`. No emulation.
-   - **Obfuscated/computed** — `w8` is *derived*: arithmetic (`mov w8,#100; sub w8,w8,#44` → 56), an `eor`/`add`/`sub` chain, a table or memory load, or a different value on each predecessor block. **This is the emulation case** → pivot to `references/emulation.md` and run the setup slice through `emu_tools.py` (read back `w8` before the `svc`); then resolve the recovered number with `svc_tools.py`. Never hand-evaluate the chain from memory.
+   - **Obfuscated/computed** — `w8` is *derived*: arithmetic (`mov w8,#100; sub w8,w8,#44` → 56), an `eor`/`add`/`sub` chain, a table or memory load, or a different value on each predecessor block. **This is the emulation case** → pivot to `references/unidbg-harness.md` and run the setup slice under a harness (read back `w8` before the `svc`); then resolve the recovered number with `svc_tools.py`. Never hand-evaluate the chain from memory.
 3) resolve the number with `svc_tools.py` and decode args by the resolved syscall (`openat` → `x1` = path string; `ptrace` with `x0==0` = `TRACEME`; `kill` with `x1==9` = `SIGKILL`); 4) note the `svc` offset for patching (`nop`=`0x1f2003d5`) — but see RASP §7 (`.text` integrity) first, patching may itself be detected. **Feed back:** a resolved syscall + its decoded action reclassifies the RASP vector it belongs to → re-run **`references/rasp.md`** on it, and record both in `notes.md`.
 
 (ARM32/Thumb: nr in `r7`; same classify rule, emulate when `r7` is computed.)
@@ -48,21 +47,21 @@ The syscalls native RASP leans on — by **name**, since `svc_tools.py` resolves
 ## 3. BRK / BKPT instruction presence
 **What:** `brk #imm` (AArch64, encoding `0xD420xxxx`; ARM32 `bkpt #0` = `0xe1200070` `[AI Synthesis]`, Thumb `bkpt #imm8` = `0xbeXX` `[AI Synthesis]`) raises `SIGTRAP`. Used for **anti-debug** (a `SIGTRAP` handler runs the app's own logic; if a debugger swallows the trap instead, the app detects it), breakpoint/trap-based dispatch, and self-debugging. The `#imm` often selects which branch/handler runs.
 
-**Find & resolve:** search disassembly for `brk`; check for a `sigaction`/`signal` handler registered for `SIGTRAP` (that handler is the real continuation — read it). If control flow depends on the trap, **emulate** (Unicorn's interrupt hook) or read the handler to learn the taken path. Report each `brk` offset, its `#imm`, and the handler.
+**Find & resolve:** search disassembly for `brk`; check for a `sigaction`/`signal` handler registered for `SIGTRAP` (that handler is the real continuation — read it). If control flow depends on the trap, **emulate** (run it under a unidbg harness) or read the handler to learn the taken path. Report each `brk` offset, its `#imm`, and the handler.
 
 **KB:** `kb_search("brk SIGTRAP anti-debug")`.
 
 ## 4. Opaque predicates
 **What:** a branch condition that is always true/false but looks data-dependent, creating dead/bogus blocks (often paired with CFF).
 
-**Resolve:** **emulate the predicate block with Unicorn** to get its concrete truth value (seed any inputs it reads), or constant-propagate in the decompiler. Then mark the never-taken side as dead. Verify against disassembly — don't trust a decompiler that already "cleaned" it. Report the predicate, its constant value, and the dead branch.
+**Resolve:** **emulate the predicate block under a unidbg harness** to get its concrete truth value (seed any inputs it reads), or constant-propagate in the decompiler. Then mark the never-taken side as dead. Verify against disassembly — don't trust a decompiler that already "cleaned" it. Report the predicate, its constant value, and the dead branch.
 
 **KB:** `kb_search("opaque predicate <protector>")`.
 
 ## 5. Control-flow flattening (CFF) recovery
 **What:** the real basic blocks are hidden behind a dispatcher loop keyed on a state variable (`while(1){ switch(state){…} }`); static order is destroyed.
 
-**Recover:** **emulate the dispatcher with Unicorn**, driving it across state values to record the real block-to-block transitions, or extract the state-transition table/constants statically. Rebuild the original CFG from the observed successors; annotate blocks in Ghidra so decompilation re-flows. Report the dispatcher, state var, and recovered order.
+**Recover:** **emulate the dispatcher under a unidbg harness**, driving it across state values to record the real block-to-block transitions, or extract the state-transition table/constants statically. Rebuild the original CFG from the observed successors; annotate blocks in Ghidra so decompilation re-flows. Report the dispatcher, state var, and recovered order.
 
 **KB:** `kb_search("control flow flattening <protector>")`, `kb_search("OLLVM flattening")`.
 
@@ -79,7 +78,6 @@ The syscalls native RASP leans on — by **name**, since `svc_tools.py` resolves
 **Resolve with SMT/MBA tools** (external, above): extract the expression from the Ghidra decompilation, express it for the solver, and simplify —
 - **z3**: prove the obfuscated form equals a candidate, or simplify; good default in a Ghidra/Python flow.
 - **SiMBA**: fast for linear MBA; feed the expression, get the reduced form.
-- **gooMBA/gooMBA++**: if you're in IDA Hex-Rays.
 For a small input domain you can also brute-force/evaluate (emulate) to confirm the reduced value. MBA is **not** simplified inside Ghidra — don't claim a reduced value you didn't verify (`[I]`/`[U]`). Feed the result back into §4 (predicates) or key recovery.
 
 **KB:** `kb_search("MBA")`, `kb_search("mixed boolean arithmetic simplification")`.

@@ -500,6 +500,56 @@ def register_configs(server_name: str, command: str, args: list[str]) -> None:
     log(f"Updated OpenCode config ({scope} scope): {oc_path}")
 
 
+UNIDBG_MCP_URL = "http://localhost:9239/mcp"
+
+
+def register_http_configs(server_name: str, url: str) -> None:
+    """Register an HTTP (Streamable HTTP) MCP server for Claude Code and OpenCode.
+
+    Used for unidbg's MCP debugger, which is served by a *live* harness at `url`.
+    Unlike the stdio engines, it is ready only while a harness has started it;
+    registration just points the clients at the endpoint.
+    """
+    scope = "user" if USE_GLOBAL else "project"
+
+    # 1. Claude Code — HTTP transport
+    if shutil.which("claude"):
+        rm = ["claude", "mcp", "remove"] + (["-s", "user"] if USE_GLOBAL else []) + [server_name]
+        subprocess.run(rm, capture_output=True)
+        add = ["claude", "mcp", "add", "--transport", "http"] + (["-s", "user"] if USE_GLOBAL else []) + [server_name, url]
+        rc = subprocess.run(add, capture_output=True, text=True)
+        if rc.returncode == 0:
+            log(f"Registered HTTP MCP with `claude mcp` CLI ({scope} scope).")
+        else:
+            log(f"[!] `claude mcp add --transport http` failed: {(rc.stderr or rc.stdout).strip()[:200]}")
+    else:
+        claude_cfg = load_json(CLAUDE_MCP_JSON, {"mcpServers": {}})
+        claude_cfg.setdefault("mcpServers", {})[server_name] = {"type": "http", "url": url}
+        save_json(CLAUDE_MCP_JSON, claude_cfg)
+        log(f"Updated Claude Code project config (HTTP): {CLAUDE_MCP_JSON}")
+
+    # 2. OpenCode — remote MCP entry (written directly; the CLI's add is for local commands)
+    oc_path = OPENCODE_GLOBAL_JSON if USE_GLOBAL else OPENCODE_JSON
+    oc_path.parent.mkdir(parents=True, exist_ok=True)
+    opencode_cfg = load_json(oc_path, {"$schema": "https://opencode.ai/config.json", "mcp": {}})
+    opencode_cfg.setdefault("$schema", "https://opencode.ai/config.json")
+    table = opencode_cfg.setdefault("mcp", {})
+    if USE_GLOBAL:
+        table = table.setdefault("servers", {})
+    table[server_name] = {"type": "remote", "url": url, "enabled": True}
+    save_json(oc_path, opencode_cfg)
+    log(f"Updated OpenCode config (HTTP, {scope} scope): {oc_path}")
+
+
+def install_unidbg_mcp() -> bool:
+    """Register the unidbg MCP debugger (HTTP). The server itself is started by a live
+    unidbg harness (console `mcp` / `McpToolkit`); this only points the clients at it."""
+    register_http_configs("unidbg-mcp", UNIDBG_MCP_URL)
+    log(f"unidbg-mcp registered at {UNIDBG_MCP_URL} — ready only while a harness has started it "
+        f"(see the native-analysis unidbg-harness skill).")
+    return True
+
+
 def check_status(server_name: str) -> None:
     """Non-destructive status check outputting JSON (checks both project and user scope)."""
     if server_name == "llm-re-wiki":
@@ -992,6 +1042,35 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
                  "(no GUI or plugin needed). On connection errors, check .mcp-tools/ghidra-headless.log."),
     }
 
+    # unidbg (emulation engine: built from a pinned ref into the toolkit home; its MCP is
+    # served by a *live* harness, so readiness past "built + registered" can't be probed here).
+    unidbg_built = (MCP_TOOLS_DIR / "unidbg" / "unidbg-android" / "target" / "classes").is_dir()
+    u_reg = _mcp_registered(_registered("unidbg-mcp"))
+    if not unidbg_built:
+        u_state = "not_installed"
+        u_blk = "unidbg not built"
+        u_fix = "run ./install.sh (builds unidbg from the pinned ref; needs a JDK 8+ and Maven)"
+    elif not u_reg:
+        u_state = "not_registered"
+        u_blk = "unidbg built but its MCP is not registered"
+        u_fix = "run `manage_mcp.py install unidbg-mcp --global` (or ./install.sh), then restart"
+    else:
+        u_state, u_blk, u_fix = "backend_unverified", None, None
+    out["unidbg"] = {
+        "kind": "mcp", "installed": unidbg_built, "registered": bool(u_reg),
+        "attached": "ask-agent (its tool registry)", "backend_required": True,
+        "backend": {
+            "build_dir": str(MCP_TOOLS_DIR / "unidbg"),
+            "built": unidbg_built,
+            "mcp_url": UNIDBG_MCP_URL,
+            "mcp_ready": "only while a unidbg harness is live and has started it (console `mcp` / McpToolkit)",
+        },
+        "state": u_state, "blocker": u_blk, "fix": u_fix,
+        "note": ("Emulation engine for the native-analysis unidbg-harness skill. Harnesses compile against the "
+                 "built classes; the unidbg MCP is HTTP (http://localhost:9239/mcp) and is READY only while a "
+                 "harness is running — 'can't connect' usually means no harness is live, not a missing MCP."),
+    }
+
     # llm-re-wiki (optional; attaches only if its venv can import mcp)
     k_reg = kb.get("installed") and (kb.get("claude") or kb.get("opencode"))
     if not kb.get("installed"):
@@ -1107,7 +1186,7 @@ def main() -> None:
 
     # install
     p_install = sub.add_parser("install", help="Install and register an MCP server")
-    p_install.add_argument("server", choices=["jadx-headless", "ghidra-mcp"], help="MCP server to install")
+    p_install.add_argument("server", choices=["jadx-headless", "ghidra-mcp", "unidbg-mcp"], help="MCP server to install")
     p_install.add_argument("--from-source", action="store_true", help="Build via gradle instead of release JAR (jadx only)")
     p_install.add_argument("--max-ram-pct", type=int, default=60, help="JVM MaxRAMPercentage")
     p_install.add_argument("--timeout-ms", type=int, default=90000, help="Decompile timeout in ms")
@@ -1163,6 +1242,8 @@ def main() -> None:
             install_jadx(args.from_source, args.max_ram_pct, args.timeout_ms)
         elif args.server == "ghidra-mcp":
             sys.exit(0 if install_ghidra() else 1)
+        elif args.server == "unidbg-mcp":
+            sys.exit(0 if install_unidbg_mcp() else 1)
     elif args.action == "test":
         sys.exit(0 if test_mcp_stdio(args.server) else 1)
     elif args.action == "uninstall":

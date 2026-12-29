@@ -581,6 +581,69 @@ if [ -n "$GHIDRA_PATH" ]; then
     fi
 fi
 
+# Step 4b: unidbg (native emulation engine) -----------------------------------
+step "unidbg (native emulation engine)"
+# Offline CPU emulator behind the unidbg-harness skill. Its MCP debugger is
+# registered separately (HTTP, started by a live harness). Built from a pinned ref
+# so builds are reproducible; set ANDRE_SKIP_UNIDBG=1 to skip.
+UNIDBG_REPO="${ANDRE_UNIDBG_REPO:-https://github.com/zhkl0228/unidbg.git}"
+UNIDBG_REF="${ANDRE_UNIDBG_REF:-eee33675c1bd08d37f329c909eb2bd441eaec059}"   # pinned 2026-12-29
+UNIDBG_DIR="$MCP_TOOLS/unidbg"
+if [ "${ANDRE_SKIP_UNIDBG:-0}" = "1" ]; then
+    warn "Skipping unidbg (ANDRE_SKIP_UNIDBG=1). Add later: $TARGET_DIR/install.sh"
+else
+    UJDK="$(find_jdk_ge 8)"
+    [ -z "$UJDK" ] && { offer_install "JDK (8+)" "$(pkg_hint jdk25)" && UJDK="$(find_jdk_ge 8)"; }
+    UMVN="$(command -v mvn 2>/dev/null || true)"
+    [ -z "$UMVN" ] && { offer_install "Maven" "$(pkg_hint maven)" && UMVN="$(command -v mvn 2>/dev/null || true)"; }
+    if [ -z "$UJDK" ]; then warn "No JDK (8+) — skipping unidbg build (install a JDK, then re-run)."
+    elif [ -z "$UMVN" ]; then warn "No Maven — skipping unidbg build (install it, then re-run)."
+    else
+        BUILD_UNIDBG=1
+        if [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
+            if [ "$ARG_YES" -eq 0 ] && have_tty; then
+                case "$(prompt_user "Existing unidbg build at $UNIDBG_DIR. Reuse it [r] or rebuild clean [b]? [r/b, default r]: " "r")" in
+                    b|B) rm -rf "$UNIDBG_DIR" ;;
+                    *) BUILD_UNIDBG=0; ok "Reusing existing unidbg build." ;;
+                esac
+            else
+                BUILD_UNIDBG=0; ok "Reusing existing unidbg build."
+            fi
+        fi
+        if [ "$BUILD_UNIDBG" -eq 1 ]; then
+            info "Building unidbg ($UNIDBG_REF) — one-time shallow clone + compile, can take a few minutes..."
+            rm -rf "$UNIDBG_DIR"; mkdir -p "$UNIDBG_DIR"
+            # Pin to the exact commit via a shallow fetch (works for a SHA, unlike --branch).
+            if ( cd "$UNIDBG_DIR" && git init -q && git remote add origin "$UNIDBG_REPO" \
+                 && git fetch -q --depth 1 origin "$UNIDBG_REF" && git checkout -q FETCH_HEAD ); then
+                if ( cd "$UNIDBG_DIR" && JAVA_HOME="$UJDK" PATH="$UJDK/bin:$PATH" \
+                     "$UMVN" -q -pl unidbg-android -am -Dmaven.test.skip=true -Dgpg.skip=true \
+                     -Dmaven.javadoc.skip=true -Dsource.skip=true install ) >/dev/null 2>&1 \
+                   && [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
+                    ok "Built unidbg (unidbg-api + unidbg-android)."
+                    # Pre-resolve the harness dependency classpath so the first harness run is instant.
+                    ( cd "$UNIDBG_DIR" && JAVA_HOME="$UJDK" PATH="$UJDK/bin:$PATH" "$UMVN" -q -pl unidbg-android \
+                        dependency:build-classpath -Dmdep.outputFile="$UNIDBG_DIR/cp-android.txt" ) >/dev/null 2>&1 \
+                        && ok "Cached harness classpath: $UNIDBG_DIR/cp-android.txt" \
+                        || warn "Could not pre-resolve harness classpath (harnesses still build on demand)."
+                else
+                    warn "unidbg build failed — re-run to see output: cd $UNIDBG_DIR && JAVA_HOME=$UJDK mvn -pl unidbg-android -am -Dgpg.skip=true install"
+                fi
+            else
+                warn "Shallow fetch of $UNIDBG_REPO@$UNIDBG_REF failed (network/ref) — skipping unidbg."
+            fi
+        fi
+        # Register the unidbg MCP debugger (HTTP; ready only while a harness has started it).
+        if [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
+            if "$PY" "$MGR" install unidbg-mcp --global; then
+                ok "Registered unidbg-mcp (HTTP http://localhost:9239/mcp, user scope)."
+            else
+                warn "unidbg-mcp registration failed — run: $PY $MGR install unidbg-mcp --global"
+            fi
+        fi
+    fi
+fi
+
 # Step 5: llm-re-wiki KB (optional, asks explicitly about venv) ---------------
 step "llm-re-wiki knowledge base (optional, recommended)"
 ensure_kb_mcp() {  # root
@@ -650,12 +713,12 @@ elif have_tty; then
 fi
 
 # Step 6: Optional Python RE helpers (unicorn / z3-solver / apkid) -----------
-step "Optional Python RE tools (unicorn, z3-solver, apkid)"
+step "Optional Python RE tools (z3-solver, apkid)"
 WANT_TOOLS=0
 if [ -n "$ARG_TOOLS_VENV" ]; then
     WANT_TOOLS=1
 elif [ "$ARG_YES" -eq 0 ] && have_tty; then
-    case "$(prompt_user "Install optional tools (unicorn, z3-solver, apkid) into a venv? [y/N]: " "N")" in
+    case "$(prompt_user "Install optional tools (z3-solver, apkid) into a venv? [y/N]: " "N")" in
         y|Y|yes|YES) WANT_TOOLS=1 ;;
         *) info "Skipped optional Python tools (can install later into any venv)." ;;
     esac
@@ -667,11 +730,11 @@ if [ "$WANT_TOOLS" -eq 1 ]; then
     if choose_venv "optional RE tools" "$MCP_TOOLS/tools-venv" "$ARG_TOOLS_VENV" "$PYT"; then
         TVENV="$CHOSEN_VENV"
         "$TVENV/bin/python" -m pip install -q -U pip >/dev/null 2>&1 || true
-        if "$TVENV/bin/python" -m pip install -q unicorn z3-solver apkid >/dev/null 2>&1; then
+        if "$TVENV/bin/python" -m pip install -q z3-solver apkid >/dev/null 2>&1; then
             venv_conf_set TOOLS_VENV "$TVENV"
             venv_conf_set TOOLS_VENV_OWNED "$(owned_by_location "$TVENV" "$CHOSEN_VENV_OWNED")"
-            ok "Installed unicorn, z3-solver, apkid into $TVENV"
-            info "Use $TVENV/bin/python for emu_tools.py and $TVENV/bin/apkid for APKiD."
+            ok "Installed z3-solver, apkid into $TVENV"
+            info "Use $TVENV/bin/python for z3/SiMBA MBA solving and $TVENV/bin/apkid for APKiD. (Native emulation is unidbg — see the unidbg-harness skill.)"
         else
             warn "One or more optional tools failed to install into $TVENV."
         fi
@@ -691,9 +754,9 @@ GLYPH = {"ok": "  [✓] ", "backend_unverified": "  [~] ", "needs_backend": "  [
          "degraded": "  [!] ", "needs_restart": "  [~] ", "not_registered": "  [!] ",
          "not_installed": "  [-] ", "shadowed": "  [!] "}
 LABEL = {"skills": "Agent skills", "jadx_headless": "jadx-headless (Java/Smali)", "ghidra_mcp": "ghidra-mcp (native, headless)",
-         "llm_re_wiki": "llm-re-wiki KB (optional)", "toolchain": "APK toolchain"}
+         "unidbg": "unidbg (native emulation)", "llm_re_wiki": "llm-re-wiki KB (optional)", "toolchain": "APK toolchain"}
 r = d.get("readiness", {})
-for cap in ("skills", "toolchain", "jadx_headless", "ghidra_mcp", "llm_re_wiki"):
+for cap in ("skills", "toolchain", "jadx_headless", "ghidra_mcp", "unidbg", "llm_re_wiki"):
     v = r.get(cap)
     if not v: continue
     st = v.get("state", "?")
@@ -701,7 +764,10 @@ for cap in ("skills", "toolchain", "jadx_headless", "ghidra_mcp", "llm_re_wiki")
     if st == "ok":
         msg += ": ready" + (" — restart so it attaches" if v.get("kind") == "mcp" else "")
     elif st == "backend_unverified":
-        msg += ": headless server jar + launcher ready — auto-starts on first use; verify with a live tool call"
+        if cap == "unidbg":
+            msg += ": built + MCP registered — harnesses compile on demand; the MCP is live only while a harness runs"
+        else:
+            msg += ": headless server jar + launcher ready — auto-starts on first use; verify with a live tool call"
     else:
         msg += ": " + (v.get("blocker") or st)
     print(GLYPH.get(st, "  [!] ") + msg)

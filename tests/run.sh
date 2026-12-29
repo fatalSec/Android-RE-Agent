@@ -7,8 +7,9 @@ fail=0
 run() { echo "== $1"; shift; "$@" || fail=1; }
 run "policy consistency"        "$PY" tests/test_policy.py
 run "permission rules"          "$PY" tests/test_permission_rules.py
+run "doc & skill lint"          "$PY" tests/test_docs.py
 run "jni_tools selftest"        "$PY" .claude/skills/native-analysis/jni_tools.py selftest
 run "svc_tools selftest"        "$PY" .claude/skills/native-analysis/svc_tools.py selftest
-run "emu_tools selftest"        "$PY" .claude/skills/native-analysis/emu_tools.py selftest
+run "unidbg example harness"    bash tests/test_unidbg_harness.sh
 echo; [ "$fail" = 0 ] && echo "ALL CHECKS PASSED" || echo "SOME CHECKS FAILED"
 exit $fail

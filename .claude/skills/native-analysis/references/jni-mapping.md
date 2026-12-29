@@ -1,11 +1,8 @@
 # Java ↔ Native Mapping Playbook (JNI · RegisterNatives · JNA)
 
-Loaded on demand from `native-analysis`. Goal: produce an **evidence-backed binding map** —
-every Java endpoint `Class#method(sig)` ↔ its native implementation `lib.so`, Ghidra `0x…` · ELF/r2 `0x…`, tagged with
-the binding mechanism and a confidence. Assumes the SKILL.md triage, the Ghidra-bridge
-prerequisite (§3), and the KB/evidence/no-fabrication rules. The engines do all binary parsing;
-the **deterministic name/signature/offset transforms** are `jni_tools.py` (see below) — never
-hand-mangle a `Java_` name or eyeball an escape sequence.
+Loaded on demand from `native-analysis`. Goal: an evidence-backed binding map (`Class#method(sig)` ↔ `lib.so`, Ghidra `0x…` · ELF/r2 `0x…`). Rules & KB handling: `AGENTS.md` / `SKILL.md`. Use `jni_tools.py` for deterministic name/signature/offset transforms.
+
+**Contents:** [`jni_tools.py`](#the-deterministic-helper--jni_toolspy) · [Step 0 Java endpoints](#step-0--enumerate-the-java-endpoints-jadx-side) · [Step 1 Classify](#step-1--classify-the-binding-from-the-so-exports-via-ghidra-mcp) · [§A Static JNI](#a-static-jni) · [§B RegisterNatives](#b-dynamic-registration-registernatives--the-core) · [§C JNA](#c-jna-java-native-access) · [Static boundary](#obfuscation--the-static-boundary-be-honest-dont-fabricate) · [Reporting](#reporting--evidence-backed--reviewable)
 
 **KB first — `→ Decision point: kb_grounding`.** Before resolving JNIEnv table offsets, a
 `RegisterNatives` shape, or JNA patterns from your own recall, query the KB
@@ -14,7 +11,7 @@ hand-mangle a `Java_` name or eyeball an escape sequence.
 
 ## The deterministic helper — `jni_tools.py`
 Pure string/number transforms on data the engines already gave you (no binary parsing; outside the
-locked `adhoc_script` decision). Run via Bash, absolute path:
+locked `adhoc_script` decision). Run via Bash (from the agent home):
 ```bash
 python3 .claude/skills/native-analysis/jni_tools.py demangle Java_com_example_Foo_f__ILjava_lang_String_2
 python3 .claude/skills/native-analysis/jni_tools.py mangle com.example.Foo nativeInit --sig '(I)V'
@@ -35,7 +32,7 @@ python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives    #
 | :--- | :--- | :--- |
 | Static `Java_*` exports present | `jni_tools.py demangle` (or `mangle` from jadx) | Cross-check FQN/sig in jadx (§A) |
 | Clean `JNI_OnLoad`, no `Java_*` exports | `jni_tools.py envslot RegisterNatives` (resolves the slot offset per arch) | Decompile + `jni_tools.py sig` (§B) |
-| **Obfuscated / packed `JNI_OnLoad`, zero-filled stub table, or encrypted `name`/`sig`** | **`emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"relocs"`** (`references/emulation.md`) | Pass captured `signature` through `jni_tools.py sig` + jadx cross-check |
+| **Obfuscated / packed `JNI_OnLoad`, zero-filled stub table, or encrypted `name`/`sig`** | **Run `JNI_OnLoad` under a unidbg harness** (`references/unidbg-harness.md`) — the real VM captures each binding as it registers | Pass captured `signature` through `jni_tools.py sig` + jadx cross-check |
 | Plain C exports matching `com.sun.jna.Library` | Ghidra exports (no `JNIEnv*`) | Match Java interface params (§C) |
 
 ## Step 0 — enumerate the Java endpoints (jadx side)
@@ -98,7 +95,7 @@ JNA binds Java interfaces straight to **plain C exports** — no `JNIEnv*`, no `
 - the `methods` array / `fnPtr` targets live in a **not-yet-decrypted `.text`** region (self-unpacking
   loader), or `JNI_OnLoad` itself is a stub that tail-calls into decrypted code,
 
-then reading the binary alone won't complete the mapping. **→ Pivot to `references/emulation.md` first:** run `emu_tools.py` with `"fake_jni": true` (plus `"elf_file"`/`"load_bias"` for zero-filled relocated tables, and `"svc_mode": "unpack"` if `JNI_OnLoad` or `.init_array` unpacks code pages via `mmap`/`mprotect`). Because `myStr`/decryptors run *before* `RegisterNatives`, intercepting `RegisterNatives` automatically captures the **already-decrypted** `name`, `signature`, and `fn_ptr` — then feed each `signature` through `jni_tools.py sig` and cross-check against jadx. Do **not** hand-write a fake-JNIEnv script. The `name`/`signature` decryption is itself a string-encryption scheme: `fake_jni` captures the already-decrypted values for free, but if it can't be seeded — or you need the scheme itself to batch-decode — treat it with **`references/string-recovery.md`**. If that still isn't feasible (state you can't seed, device- or server-derived keys), say why, mark the entries `[U]`, and **propose the dynamic step for the user to run** (this agent never executes it, see `AGENTS.md` → Scope): e.g. hook
+then reading the binary alone won't complete the mapping. **→ Pivot to `references/unidbg-harness.md` first:** load the library under a unidbg harness so its real Dalvik VM runs `JNI_OnLoad` (and `.init_array`, including any self-unpacking of code pages via `mmap`/`mprotect`). Because `myStr`/decryptors run *before* `RegisterNatives`, the VM records the **already-decrypted** `name`, `signature`, and `fn_ptr` for every binding automatically — then feed each `signature` through `jni_tools.py sig` and cross-check against jadx. Do **not** hand-write a fake-JNIEnv script. The `name`/`signature` decryption is itself a string-encryption scheme: the harness captures the already-decrypted values for free, but if you need the scheme itself to batch-decode, treat it with **`references/string-recovery.md`**. If that still isn't feasible (state you can't seed, device- or server-derived keys), say why, mark the entries `[U]`, and **propose the dynamic step for the user to run** (this agent never executes it, see `AGENTS.md` → Scope): e.g. hook
 `RegisterNatives` (or dump its 4th/3rd args) at runtime, or dump the decrypted pages after the loader
 runs, then re-import into Ghidra. Never invent a `name`, `signature`, or `fnPtr` you did not read
 (`no_fabrication`).

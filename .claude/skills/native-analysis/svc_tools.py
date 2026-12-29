@@ -841,7 +841,7 @@ def _selftest() -> int:
     # Coverage: complete tables, not a curated subset.
     assert len(TABLES["arm64"]) > 300, len(TABLES["arm64"])
     assert len(TABLES["arm32"]) > 400, len(TABLES["arm32"])
-    # GarudaDefender run (arm64 JNI_OnLoad fail-closed gate) - the values recorded "unverified":
+    # common RASP/anti-debug syscalls (arm64) resolved by number:
     assert by_number("arm64", "0xac")["name"] == "getpid"
     assert by_number("arm64", "129")["name"] == "kill"
     assert by_number("arm64", "0x5d")["name"] == "exit"

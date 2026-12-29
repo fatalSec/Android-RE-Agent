@@ -2,8 +2,8 @@
 
 Loaded on demand from `native-analysis` / `anti-analysis.md` §1. Goal: recover the **plaintext**
 of strings a library hides (keys, paths, class/method names, URLs, RASP targets) and record each
-one evidence-backed. Most schemes are recovered by **emulating the target's own decryptor** with
-`references/emulation.md` (`emu_tools.py`) — you do **not** reimplement the cipher.
+one evidence-backed. Most schemes are recovered by **running the target's own decryptor under a
+unidbg harness** (`references/unidbg-harness.md`) — you do **not** reimplement the cipher.
 
 **Guiding rule — emulate, don't reimplement.** For anything beyond a byte-trivial transform, run
 the actual decryptor on the ciphertext (emulation) rather than re-coding the algorithm: it's exact
@@ -14,7 +14,7 @@ decoded value you neither emulated nor verified (`no_fabrication`); mark inferre
 ## Step 1 — confirm strings are encrypted
 Signals (see SKILL triage): a `strings -a` sweep comes back thin or junk; high-entropy blobs in
 `.rodata`/`.data`; many xrefs converging on one small routine; `mov`-immediate runs writing a stack
-buffer (stack strings); a `KiKyps-`-style prefix + hex payload in the Java layer calling a native
+buffer (stack strings); a vendor-tag prefix + hex payload in the Java layer calling a native
 `decrypt(String)`. Thin strings are a **signal, not "nothing here."**
 
 ## Step 2 — identify the scheme (before recovering)
@@ -50,11 +50,15 @@ feed the emulator (or decode by hand for trivial schemes).
 | **Per-string unique key** | each literal independently keyed | **emulate per call site** (no shared keystream) |
 | **Whole-`.rodata` decrypt at init** | constructor decrypts a blob (packer-like) | **emulate the init slice**, or static boundary (below) |
 
-**The emulate path (most of the table) → `→ Pivot:` `references/emulation.md`:** extract the decryptor's byte
-range + load address from Ghidra, seed the entry state (ct pointer, key, len — and a nonce/IV for
-keystream schemes), `stop` after the output write, `read_mem` the output buffer (`ascii_lossy` + `hex`). If the decryptor itself is hidden behind packed/relocated code or dynamic `RegisterNatives`, first run `emu_tools.py` with `"fake_jni": true` + `"elf_file"`/`"load_bias"` (and `"svc_mode": "unpack"` if it maps pages) to pinpoint the decryptor's `fn_ptr` (`references/jni-mapping.md`). **Batch-decode:**
-enumerate the call-site args (Step 3) and run one spec per string (or loop the decryptor over the
-index). Keep each spec + result under `<ws>/evidence/`. **After recovering strings, feed them back** into `references/rasp.md`, `references/jni-mapping.md`, and `notes.md` (Merge & Synthesize step).
+**The emulate path (most of the table) → `→ Pivot:` `references/unidbg-harness.md`:** in a harness,
+call the decryptor with a real input — by its registered JNI method (`app.callJni(...)`) or by offset
+(`app.call(offset, …)`) — and read back the output buffer; the decryptor's own `libc` calls just work.
+If the decryptor is hidden behind packed/relocated code or dynamic `RegisterNatives`, load the library
+under the harness so `JNI_OnLoad`/`.init_array` run (self-unpacking included) and the VM captures the
+decryptor's `fn_ptr` (`references/jni-mapping.md`). **Batch-decode:** enumerate the call-site args
+(Step 3) and loop the harness over them (the live MCP re-runs with new inputs without reloading).
+Keep each harness + its log under `<ws>/evidence/`. **After recovering strings, feed them back** into
+`references/rasp.md`, `references/jni-mapping.md`, and `notes.md` (Merge & Synthesize step).
 
 ## Static boundary — when plaintext isn't recoverable at rest
 `no_fabrication` + Scope: say so and **propose the dynamic step**, never guess a value.
@@ -71,6 +75,6 @@ index). Keep each spec + result under `<ws>/evidence/`. **After recovering strin
 
 ## Reporting & notes
 Per recovered string: **`"<plaintext>"` ← `decryptor@0x… (scheme)` from call site `0x…`** → method
-(`read` / `emulated` — cite the `emu_tools.py` spec+result in `<ws>/evidence/`) → confidence. Record
+(`read` / `emulated` — cite the harness + its log in `<ws>/evidence/`) → confidence. Record
 in the notes **Recovered strings / keys** section (verbatim). Decoded keys/URLs/RASP targets usually
 unlock further findings (which classes/paths the native layer checks) — cross-link them.

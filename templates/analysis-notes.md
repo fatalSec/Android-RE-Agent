@@ -50,7 +50,7 @@ templates/analysis-report.md.
 - F<n> `lib/arm64-v8a/<name>.so` — <JNI_OnLoad / `.init_array` constructor / SVC syscall> at Ghidra `0x…` · r2 `0x…` → <meaning> [provenance]
 
 ### JNI binding map
-<!-- Java native method ↔ native implementation. One row per binding; fill fn_ptr once fake_jni/emulation resolves it. -->
+<!-- Java native method ↔ native implementation. One row per binding; fill fn_ptr once a unidbg harness captures the RegisterNatives binding (or emulation resolves it). -->
 - `Class#nativeMethod(sig)` → <static Java_… | RegisterNatives | JNA> → `lib/<abi>/x.so` fn_ptr Ghidra `0x…` · r2 `0x…` [provenance]
 
 ### Resolved SVCs
@@ -58,8 +58,8 @@ templates/analysis-report.md.
 - `svc` @ `lib/<abi>/x.so` Ghidra `0x…` · r2 `0x…` → nr <n> (`<name>`) → <args/target/meaning> [provenance]
 
 ### Unpacked blobs
-<!-- regions decrypted at runtime (emu_tools.py svc_mode=unpack) and dumped for re-import into Ghidra. -->
-- <src range> → `evidence/<id>.bin` (emu spec `evidence/<id>.json`) → re-imported: <yes/no> → <what it contained>
+<!-- regions decrypted at runtime (dumped from a unidbg harness) and re-imported into Ghidra. -->
+- <src range> → `evidence/<id>.bin` (unidbg harness `unidbg/<id>Harness.java` + log) → re-imported: <yes/no> → <what it contained>
 
 ### Attack surface
 - Exported components, custom schemes, `networkSecurityConfig`, `debuggable`, bundled assets of interest.
@@ -82,7 +82,7 @@ templates/analysis-report.md.
      Keep the tool + exact args/query VERBATIM. -->
 - E1 — `jadx-headless get_method_smali(class=…, method=…)` → F<n> → evidence/E1.txt
 - E2 — `ghidra-mcp get_functions(address=0x…, fields="decompiled_code")` → F<n> → inline
-- E3 — `emu_tools.py run --spec evidence/emu-E3.json` → F<n> → evidence/emu-E3.json + evidence/emu-E3-out.json
+- E3 — unidbg harness `unidbg/E3Harness.java` (log evidence/E3-harness.log) → F<n> → captured RegisterNatives / decrypted output
 
 ## Open questions / next steps
 - [ ] <e.g. dump decrypted DEX at runtime (Frida) — classes not present statically>

@@ -45,6 +45,7 @@ It reports the toolchain, the engines' registration, whether Ghidra has its plat
 - **MCP servers** (all user-scoped):
   - `jadx-headless` — Java/Dalvik decompilation & smali (JAR under `~/.android-re-agent/.mcp-tools/`).
   - `ghidra-mcp` — native `.so` analysis via the headless `ghidra-mcp` server + Python bridge (auto-started by `.mcp-tools/ghidra-mcp-serve.sh`; no GUI or plugin).
+  - `unidbg` + `unidbg-mcp` — native **emulation**: author a unidbg harness (built from a pinned ref into `.mcp-tools/unidbg`) to run `JNI_OnLoad` / a function / a slice in a real Android environment — capturing dynamic `RegisterNatives`, running a decryptor, dumping an unpacked region. Its HTTP MCP debugger (`http://localhost:9239/mcp`) drives live runs; it's ready only while a harness is running.
   - `llm-re-wiki` — **optional, read-only** reverse-engineering knowledge base ([fatalSec/LLM-RE-WIKI](https://github.com/fatalSec/LLM-RE-WIKI)). When registered, the agent queries it to ground and cross-check findings; without it, the agent works normally.
 - **Skills** (`.claude/skills/`):
   | Skill | Purpose |
@@ -61,11 +62,13 @@ Everything the agent produces for an APK goes **next to that APK**, never into t
 ~/APKs/app.apk
 ~/APKs/app_analysis/
 ├── notes.md     case notes (durable working memory, from templates/analysis-notes.md)
+├── plan.md      analysis plan of record (from templates/analysis-plan.md; reviewed in chat)
 ├── report.md    final evidence-backed report (from templates/analysis-report.md)
 ├── evidence/    verbatim tool-output dumps cited by findings (E<id>.txt)
 ├── apktool/     apktool d output
 ├── lib/         extracted native libraries
 ├── ghidra/      Ghidra project (if native analysis is done)
+├── unidbg/      unidbg harnesses authored for this target (if emulation is done)
 └── out/         rebuilt/signed APKs
 ```
 `notes.md` records resolved names, findings with exact locations and offsets, decoded strings, signing decisions, and a **Decisions** log, so precise facts and your choices survive context summarization and later sessions. Secrets such as release keystore passwords are never written to it.
@@ -87,7 +90,8 @@ The KB is a cross-check, not an oracle: the agent keeps its provenance markers (
 | Tool | Needed for | Install (macOS) |
 | :--- | :--- | :--- |
 | **JDK 17+** (`java`, `keytool`) | jadx-headless, APK signing (**JDK 25** to build headless `ghidra-mcp` `v7.1.0`; JDK 21+ for Ghidra natives) | `brew install openjdk@25` |
-| **Maven 3.9+** | building headless `ghidra-mcp` once from source | `brew install maven` |
+| **Maven 3.9+** | building headless `ghidra-mcp` and **unidbg** once from source | `brew install maven` |
+| **unidbg** (native emulation) | harness + MCP to run `.so` code offline; built from a pinned ref by `install.sh` (needs a JDK 8+ & Maven) | bundled — `./install.sh` builds it |
 | **Python 3.10+** | ghidra-mcp bridge, KB server | `brew install python@3.12` |
 | **apktool** | unpack / rebuild resources & smali | `brew install apktool` |
 | **Android SDK build-tools** (`zipalign`, `apksigner`) | align & sign APKs | Android Studio SDK Manager, or `brew install --cask android-commandlinetools` |

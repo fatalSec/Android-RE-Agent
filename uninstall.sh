@@ -76,7 +76,7 @@ printf "Toolkit home: %b%s%b\n" "$CYAN" "$HOME_DIR" "$RESET"
 if [ ! -d "$HOME_DIR" ]; then
     warn "Toolkit home does not exist at $HOME_DIR."
     if have_tty && [ "$ARG_PURGE" -eq 0 ]; then
-        case "$(prompt_input "Still unregister global MCP entries (jadx-headless, ghidra-mcp)? [y/N]: " "N")" in
+        case "$(prompt_input "Still unregister global MCP entries (jadx-headless, ghidra-mcp, unidbg-mcp)? [y/N]: " "N")" in
             y|Y|yes|YES) ;;
             *) echo "Cancelled."; exit 0 ;;
         esac
@@ -100,7 +100,7 @@ REMOVED=(); FAILED=(); KEPT=()
 # 1. Unregister engines (user scope) -----------------------------------------
 printf "\n%b==> Unregistering MCP engines (user scope)%b\n" "$BOLD" "$RESET"
 if [ -f "$MGR" ]; then
-    for srv in jadx-headless ghidra-mcp; do
+    for srv in jadx-headless ghidra-mcp unidbg-mcp; do
         args=(uninstall "$srv" --global)
         # In full-wipe mode (choice 2 / --purge) do NOT delete engine files here — the toolkit-home
         # removal below only runs after the user types DELETE, so files stay until that confirmation.
@@ -120,7 +120,7 @@ if [ -f "$MGR" ]; then
         case "$(prompt_input "Remove cached .mcp-tools/ binaries & auto-generated debug keystore? [y/N]: " "N")" in
             y|Y|yes|YES)
                 for p in "$HOME_DIR/.mcp-tools/jadx-headless" "$HOME_DIR/.mcp-tools/ghidra-mcp" \
-                         "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" \
+                         "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" "$HOME_DIR/.mcp-tools/unidbg" \
                          "$HOME_DIR/.mcp-tools/ghidra-headless.log" "$HOME_DIR/.mcp-tools/ghidra.conf" \
                          "$HOME_DIR/.keystore/debug.keystore"; do
                     [ -e "$p" ] && rm -rf "$p" && info "removed $p" && REMOVED+=("$p")
@@ -142,14 +142,14 @@ if [ -f "$MGR" ]; then
     fi
 else
     warn "manage_mcp.py not found under $HOME_DIR — using CLI fallback."
-    for srv in jadx-headless ghidra-mcp; do
+    for srv in jadx-headless ghidra-mcp unidbg-mcp; do
         command -v claude   >/dev/null 2>&1 && { claude mcp remove -s user "$srv" >/dev/null 2>&1 || true; }
         command -v opencode >/dev/null 2>&1 && { opencode mcp remove "$srv" >/dev/null 2>&1 || true; }
         REMOVED+=("mcp-fallback:$srv")
     done
     if [ "$ARG_PURGE" -eq 1 ] && [ "$ARG_CHOICE" != "2" ]; then  # choice 2 defers to the confirmed home wipe
         for p in "$HOME_DIR/.mcp-tools/jadx-headless" "$HOME_DIR/.mcp-tools/ghidra-mcp" \
-                 "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" \
+                 "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" "$HOME_DIR/.mcp-tools/unidbg" \
                  "$HOME_DIR/.mcp-tools/ghidra-headless.log" "$HOME_DIR/.mcp-tools/ghidra.conf"; do
             [ -e "$p" ] && rm -rf "$p" && info "removed $(basename "$p")" && REMOVED+=("$p")
         done
