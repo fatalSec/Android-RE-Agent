@@ -145,9 +145,11 @@ inspecting memory/registers mid-run — start unidbg's **MCP debugger** instead 
 - In the harness, break (`emulator.attach().addBreakPoint(module.base + off)`) and type
   `mcp` in the console, **or** register `McpToolkit` tools so the process stays alive after
   load and re-runs the target function per request.
-- It speaks Streamable HTTP at `http://localhost:9239/mcp`. The agent reaches it through the
-  registered **`unidbg-mcp`** server (registered by `install.sh` / `mcp-lifecycle`);
-  it is **ready only while a harness is live and has started it** (`doctor` reports this).
+- It speaks Streamable HTTP at `http://localhost:9239/mcp`. The endpoint exists **only while a
+  harness is live and has started it**, so the `unidbg-mcp` server is registered **disabled by
+  default** (otherwise OpenCode shows it "failed" — connection refused — at every startup).
+  When a harness is up, either enable `unidbg-mcp` in your host and reconnect, or just `curl`
+  the endpoint directly (below) — the common harness workflow needs no MCP at all.
 
 Run a long/alive harness in the background:
 
@@ -155,6 +157,13 @@ Run a long/alive harness in the background:
 JAR=~/.android-re-agent/.mcp-tools/unidbg/unidbg-all.jar
 echo mcp | java -cp "<ws>/unidbg/classes:$JAR" com.androidre.<pkg>.<Name>Harness > <ws>/unidbg/harness.log 2>&1 &
 # ready when the log says: MCP server started on port 9239
+```
+
+Then drive it over HTTP without touching host MCP config — one POST per call:
+
+```bash
+curl -s http://localhost:9239/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
 ---

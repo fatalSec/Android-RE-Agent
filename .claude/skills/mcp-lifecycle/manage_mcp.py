@@ -528,7 +528,10 @@ def register_http_configs(server_name: str, url: str) -> None:
         save_json(CLAUDE_MCP_JSON, claude_cfg)
         log(f"Updated Claude Code project config (HTTP): {CLAUDE_MCP_JSON}")
 
-    # 2. OpenCode — remote MCP entry (written directly; the CLI's add is for local commands)
+    # 2. OpenCode — remote MCP entry (written directly; the CLI's add is for local commands).
+    #    Registered DISABLED by default: this endpoint only exists while a unidbg harness is
+    #    running, so an enabled remote entry would show "failed" (connection refused) at every
+    #    startup. Enable it (or just `curl` http://localhost:9239/mcp) when a live harness is up.
     oc_path = OPENCODE_GLOBAL_JSON if USE_GLOBAL else OPENCODE_JSON
     oc_path.parent.mkdir(parents=True, exist_ok=True)
     opencode_cfg = load_json(oc_path, {"$schema": "https://opencode.ai/config.json", "mcp": {}})
@@ -536,16 +539,17 @@ def register_http_configs(server_name: str, url: str) -> None:
     table = opencode_cfg.setdefault("mcp", {})
     if USE_GLOBAL:
         table = table.setdefault("servers", {})
-    table[server_name] = {"type": "remote", "url": url, "enabled": True}
+    table[server_name] = {"type": "remote", "url": url, "enabled": False}
     save_json(oc_path, opencode_cfg)
-    log(f"Updated OpenCode config (HTTP, {scope} scope): {oc_path}")
+    log(f"Updated OpenCode config (HTTP, {scope} scope, disabled by default): {oc_path}")
 
 
 def install_unidbg_mcp() -> bool:
     """Register the unidbg MCP debugger (HTTP). The server itself is started by a live
     unidbg harness (console `mcp` / `McpToolkit`); this only points the clients at it."""
     register_http_configs("unidbg-mcp", UNIDBG_MCP_URL)
-    log(f"unidbg-mcp registered at {UNIDBG_MCP_URL} — ready only while a harness has started it "
+    log(f"unidbg-mcp registered at {UNIDBG_MCP_URL} (OpenCode: disabled by default). The endpoint "
+        f"exists only while a unidbg harness is running — enable it or `curl` it then "
         f"(see the native-analysis unidbg-harness skill).")
     return True
 
@@ -1069,8 +1073,9 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
         },
         "state": u_state, "blocker": u_blk, "fix": u_fix,
         "note": ("Emulation engine for the native-analysis unidbg-harness skill. Harnesses compile/run against "
-                 "the prebuilt unidbg-all.jar; the unidbg MCP is HTTP (http://localhost:9239/mcp) and is READY "
-                 "only while a harness is running — 'can't connect' usually means no harness is live, not a missing MCP."),
+                 "the prebuilt unidbg-all.jar; the unidbg MCP is HTTP (http://localhost:9239/mcp), registered "
+                 "DISABLED by default in OpenCode (its endpoint is down until a harness starts it, else it shows "
+                 "'failed'). Enable it or `curl` it when a harness is live — the common workflow needs no MCP."),
     }
 
     # llm-re-wiki (optional; attaches only if its venv can import mcp)
