@@ -1046,36 +1046,31 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
                  "(no GUI or plugin needed). On connection errors, check .mcp-tools/ghidra-headless.log."),
     }
 
-    # unidbg (emulation engine: a pinned, SHA-256-verified prebuilt fat jar downloaded into the
-    # toolkit home; its MCP is served by a *live* harness, so readiness past "present + registered"
-    # can't be probed here).
+    # unidbg (native-emulation ENGINE, not a registered MCP): a pinned, SHA-256-verified prebuilt
+    # fat jar downloaded into the toolkit home. Readiness = the jar is present. Its MCP is an
+    # ephemeral HTTP endpoint a live harness starts on :9239 for one target; the agent curls it on
+    # demand (nothing to register/enable), so there is no "registered"/"attached" layer here.
     unidbg_jar = MCP_TOOLS_DIR / "unidbg" / "unidbg-all.jar"
     unidbg_present = unidbg_jar.is_file()
-    u_reg = _mcp_registered(_registered("unidbg-mcp"))
-    if not unidbg_present:
+    if unidbg_present:
+        u_state, u_blk, u_fix = "ok", None, None
+    else:
         u_state = "not_installed"
         u_blk = "unidbg prebuilt (unidbg-all.jar) not present"
         u_fix = "run ./install.sh (downloads the pinned, checksum-verified unidbg-all.jar)"
-    elif not u_reg:
-        u_state = "not_registered"
-        u_blk = "unidbg prebuilt present but its MCP is not registered"
-        u_fix = "run `manage_mcp.py install unidbg-mcp --global` (or ./install.sh), then restart"
-    else:
-        u_state, u_blk, u_fix = "backend_unverified", None, None
     out["unidbg"] = {
-        "kind": "mcp", "installed": unidbg_present, "registered": bool(u_reg),
-        "attached": "ask-agent (its tool registry)", "backend_required": True,
+        "kind": "engine", "installed": unidbg_present, "registered": False,
+        "backend_required": False,
         "backend": {
             "jar": str(unidbg_jar),
             "present": unidbg_present,
             "mcp_url": UNIDBG_MCP_URL,
-            "mcp_ready": "only while a unidbg harness is live and has started it (console `mcp` / McpToolkit)",
+            "mcp": "ephemeral — started by a harness, driven via curl on demand; NOT a registered MCP",
         },
         "state": u_state, "blocker": u_blk, "fix": u_fix,
-        "note": ("Emulation engine for the native-analysis unidbg-harness skill. Harnesses compile/run against "
-                 "the prebuilt unidbg-all.jar; the unidbg MCP is HTTP (http://localhost:9239/mcp), registered "
-                 "DISABLED by default in OpenCode (its endpoint is down until a harness starts it, else it shows "
-                 "'failed'). Enable it or `curl` it when a harness is live — the common workflow needs no MCP."),
+        "note": ("Native-emulation engine for the unidbg-harness skill. Harnesses compile/run against the prebuilt "
+                 "unidbg-all.jar (no Maven, no registration). Its MCP is an ephemeral HTTP endpoint a live harness "
+                 "starts on :9239 for one target — the agent curls it on demand; nothing to register or enable."),
     }
 
     # llm-re-wiki (optional; attaches only if its venv can import mcp)

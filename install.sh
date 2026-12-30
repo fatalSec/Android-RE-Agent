@@ -585,8 +585,10 @@ fi
 step "unidbg (native emulation engine)"
 # Offline CPU emulator behind the unidbg-harness skill. Shipped as a pinned,
 # SHA-256-verified prebuilt fat jar (all backends + deps) — no source build, no
-# Maven. Its MCP debugger is registered separately (HTTP, started by a live
-# harness). Set ANDRE_SKIP_UNIDBG=1 to skip; ANDRE_UNIDBG_URL to use a mirror.
+# Maven. Its MCP debugger is an EPHEMERAL HTTP endpoint a live harness starts on
+# :9239 for one target, so it is NOT registered as a static MCP (that would show
+# "failed" when idle); the agent drives it on demand via curl when a harness is up.
+# Set ANDRE_SKIP_UNIDBG=1 to skip; ANDRE_UNIDBG_URL to use a mirror.
 UNIDBG_REF="eee33675c1bd08d37f329c909eb2bd441eaec059"                    # pinned unidbg commit
 UNIDBG_TAG="${ANDRE_UNIDBG_TAG:-unidbg-eee3367}"                        # release tag holding the asset
 UNIDBG_SHA256="68e68482ad0750823b1193b6272889afdf33c7d72897e058b898c754a9098746"
@@ -619,14 +621,9 @@ else
             warn "unidbg prebuilt download failed from $UNIDBG_URL — native emulation (unidbg-harness) unavailable. Set ANDRE_UNIDBG_URL to a reachable mirror and re-run."
         fi
     fi
-    # Register the unidbg MCP debugger (HTTP; ready only while a harness has started it).
-    if [ -f "$UNIDBG_JAR" ]; then
-        if "$PY" "$MGR" install unidbg-mcp --global; then
-            ok "Registered unidbg-mcp (HTTP http://localhost:9239/mcp, user scope)."
-        else
-            warn "unidbg-mcp registration failed — run: $PY $MGR install unidbg-mcp --global"
-        fi
-    fi
+    # No static MCP registration: the unidbg MCP is launched by a harness and driven via curl
+    # on demand (see the native-analysis unidbg-harness skill). Nothing to register or enable.
+    [ -f "$UNIDBG_JAR" ] && ok "unidbg ready — harnesses compile against $UNIDBG_JAR; live MCP is on-demand (unidbg-harness skill)."
 fi
 
 # Step 5: llm-re-wiki KB (optional, asks explicitly about venv) ---------------

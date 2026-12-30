@@ -45,7 +45,7 @@ It reports the toolchain, the engines' registration, whether Ghidra has its plat
 - **MCP servers** (all user-scoped):
   - `jadx-headless` — Java/Dalvik decompilation & smali (JAR under `~/.android-re-agent/.mcp-tools/`).
   - `ghidra-mcp` — native `.so` analysis via the headless `ghidra-mcp` server + Python bridge (auto-started by `.mcp-tools/ghidra-mcp-serve.sh`; no GUI or plugin).
-  - `unidbg` + `unidbg-mcp` — native **emulation**: author a unidbg harness (compiled against a pinned, checksum-verified prebuilt `unidbg-all.jar` in `.mcp-tools/unidbg`) to run `JNI_OnLoad` / a function / a slice in a real Android environment — capturing dynamic `RegisterNatives`, running a decryptor, dumping an unpacked region. Its HTTP MCP debugger (`http://localhost:9239/mcp`) drives live runs; it's ready only while a harness is running.
+  - `unidbg` + `unidbg-mcp` — native **emulation**: author a unidbg harness (compiled against a pinned, checksum-verified prebuilt `unidbg-all.jar` in `.mcp-tools/unidbg`) to run `JNI_OnLoad` / a function / a slice in a real Android environment — capturing dynamic `RegisterNatives`, running a decryptor, dumping an unpacked region. Its HTTP MCP debugger (`http://localhost:9239/mcp`) is an ephemeral endpoint a harness starts on demand — the agent drives it via `curl`, not a registered MCP, so there's nothing to set up or that can show "failed".
   - `llm-re-wiki` — **optional, read-only** reverse-engineering knowledge base ([fatalSec/LLM-RE-WIKI](https://github.com/fatalSec/LLM-RE-WIKI)). When registered, the agent queries it to ground and cross-check findings; without it, the agent works normally.
 - **Skills** (`.claude/skills/`):
   | Skill | Purpose |

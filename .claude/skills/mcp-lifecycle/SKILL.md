@@ -18,7 +18,7 @@ Preflight and lifecycle ops via `manage_mcp.py`. Normal setup is out-of-session 
 | :--- | :--- | :--- |
 | `jadx-headless` | Java/Smali engine (JAR in `.mcp-tools/`, user scope) | `manage_mcp.py install jadx-headless --global` |
 | `ghidra-mcp` | Native engine — headless server JAR + Python bridge via `.mcp-tools/ghidra-mcp-serve.sh` (user scope) | Built by `install.sh`; re-register via `install ghidra-mcp --global`; path via `set-ghidra` |
-| `unidbg-mcp` | HTTP debugger (`http://localhost:9239/mcp`) served by a live unidbg harness; **disabled by default in OpenCode** (endpoint is down until a harness starts it, else it shows "failed") (user scope) | Provisioned by `install.sh` (prebuilt jar); `install unidbg-mcp --global`. Ready only while a harness runs `mcp` / `McpToolkit` |
+| `unidbg` | Native-emulation engine (prebuilt `unidbg-all.jar`). Its MCP is an **ephemeral** HTTP endpoint a live harness starts on `:9239` for one target — **not auto-registered**; the agent `curl`s it on demand (native-analysis unidbg-harness) | Prebuilt jar downloaded + SHA-verified by `install.sh`; optional manual register `install unidbg-mcp --global` |
 | `llm-re-wiki` | Optional read-only KB (machine-wide, user scope) | Delegated to `~/.llm-re-wiki/.kb/mcp/register.py` |
 
 ## Workflow (just-in-time)

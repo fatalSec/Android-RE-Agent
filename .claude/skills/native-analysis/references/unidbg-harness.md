@@ -145,11 +145,11 @@ inspecting memory/registers mid-run — start unidbg's **MCP debugger** instead 
 - In the harness, break (`emulator.attach().addBreakPoint(module.base + off)`) and type
   `mcp` in the console, **or** register `McpToolkit` tools so the process stays alive after
   load and re-runs the target function per request.
-- It speaks Streamable HTTP at `http://localhost:9239/mcp`. The endpoint exists **only while a
-  harness is live and has started it**, so the `unidbg-mcp` server is registered **disabled by
-  default** (otherwise OpenCode shows it "failed" — connection refused — at every startup).
-  When a harness is up, either enable `unidbg-mcp` in your host and reconnect, or just `curl`
-  the endpoint directly (below) — the common harness workflow needs no MCP at all.
+- It speaks Streamable HTTP at `http://localhost:9239/mcp`, and exists **only while a harness is
+  live and has started it**. It is therefore **not registered as a static MCP** (an idle remote
+  entry would just show "failed"); instead the agent drives it **over HTTP with `curl`** (below)
+  once a harness is up — no registration, no host config, no enable step, identical on OpenCode
+  and Claude Code. The common harness workflow needs no MCP at all.
 
 Run a long/alive harness in the background:
 
