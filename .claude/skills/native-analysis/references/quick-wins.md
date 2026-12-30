@@ -1,6 +1,6 @@
 # Native Quick-Wins Playbook (`.so` low-hanging fruit)
 
-Loaded on demand from `native-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`.
+Loaded on demand from `native-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`.
 
 > If an obfuscated lib returns almost nothing here, that's the **string-encryption pivot** (`references/anti-analysis.md` §1), not "clean".
 

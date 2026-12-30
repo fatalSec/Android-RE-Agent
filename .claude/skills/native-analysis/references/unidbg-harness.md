@@ -17,14 +17,13 @@ You use it two ways, in order:
    thing it asks for with a value taken from the real device, run again, until the output
    matches the device's for the same input.
 
-The upstream, authoritative procedure ships **on disk after provisioning** (not present
-until `install.sh` builds unidbg), under
-`~/.android-re-agent/.mcp-tools/unidbg/.claude/skills/unidbg-harness/` — `SKILL.md` (the
-patching loop + the symptom→fix table) and `android.md` (the Android specifics: JNI
-patches, `IOResolver`, syscalls, properties, virtual modules, Frida). **Read those before
-writing a harness.** This file is the *agent integration*: where harnesses live, how to
-build/run them here, the live MCP, and how this maps onto our policy and reporting. iOS
-(`ios.md`) is out of scope for this agent.
+The exhaustive upstream reference (the full patching loop, the symptom→fix table, every
+JNI override, syscall handlers, properties, virtual modules, Frida) is unidbg's own
+`unidbg-harness` skill, upstream at `github.com/zhkl0228/unidbg` @ `eee3367`, under
+`.claude/skills/unidbg-harness/` (`SKILL.md` + `android.md`) — consult it for the hard
+cases (iOS `ios.md` is out of scope). This file is the *agent integration*: the common
+workflow, where harnesses live, how to build/run them against the prebuilt, the live MCP,
+and how it all maps onto our policy and reporting.
 
 ---
 
@@ -34,18 +33,14 @@ build/run them here, the live MCP, and how this maps onto our policy and reporti
   the locked `adhoc_script` decision.** A harness is a Java program you write and run, so it
   is re-asked **every session**, including re-running one a prior session wrote. The Decisions
   log tells you what was chosen so you can *propose the same thing*, never skip the ask.
-  (This is the deliberate trade for dropping the old deterministic runner: emulation is now
-  always harness-authored.)
+  (This is the deliberate trade for not having a bespoke runner: emulation is harness-authored.)
 - **`→ Decision point: emu_env_seed` (ask)** — when the emulated code reads its environment
   (a file like `/proc/self/maps`, a property, a syscall result) and the value changes the
   outcome: seed a real value / seed a fabricated value / skip (patch the check). Default
   **skip** so autonomous runs never silently fabricate. See `rasp.md`.
-- **`→ Decision point: expensive_step` (auto)** — a long emulation run or first-time unidbg
-  build: announce it.
-- **`→ Decision point: network_egress` (locked)** — only install-time (`install.sh` builds
-  unidbg); never during analysis.
+- **`→ Decision point: expensive_step` (auto)** — a long emulation run: announce it.
 
-**Honesty rules (from unidbg's SKILL.md — they ARE our `no_fabrication` + `emu_env_seed`):**
+**Honesty rules (from unidbg's own skill — they ARE our `no_fabrication` + `emu_env_seed`):**
 patch only what a failure asks for; let unknowns stay loud (unhandled JNI falls through to
 `super` and throws with the signature; an `IOResolver` returns `null` for paths it does not
 handle — never answer an unseen call with `0`/`null`/`""`); every value a patch returns
@@ -56,43 +51,38 @@ false statement about the target.
 
 ## Prerequisite: unidbg is provisioned
 
-`install.sh` clones + builds unidbg at the pinned ref into the toolkit home (see
-`UNIDBG_REF` in `install.sh`; built with `-Dmaven.test.skip -Dgpg.skip=true`). Confirm:
+`install.sh` downloads a pinned, **SHA-256-verified** prebuilt — a single fat jar
+`unidbg-all.jar` (~29 MB, all backends + deps bundled) — into the toolkit home. No Maven,
+no source build. Confirm:
 
 ```bash
-python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor   # unidbg: state=ready|degraded|absent
-ls ~/.android-re-agent/.mcp-tools/unidbg/unidbg-android/target/classes   # built?
+python3 .claude/skills/mcp-lifecycle/manage_mcp.py doctor      # unidbg: state ok | not_installed
+ls ~/.android-re-agent/.mcp-tools/unidbg/unidbg-all.jar        # present?
 ```
 
-If it is `absent`, stop and report the fix (`install.sh`) — do **not** clone or build unidbg
-yourself mid-analysis (same rule as Ghidra; provisioning is `install.sh`'s job).
+If it is `not_installed`, stop and report the fix (`./install.sh` downloads it) — do **not**
+build or fetch unidbg yourself mid-analysis (same rule as Ghidra; provisioning is
+`install.sh`'s job).
 
 ---
 
 ## Where harnesses go and how to run them
 
-Keep the harness **with the target**, in its workspace (never inside the shared unidbg
-clone): `<ws>/unidbg/<Name>Harness.java`. The target `.so`/APK stays at `<ws>/lib/...` and
-is referenced by **absolute path** (read-only; unidbg maps it, it is not modified).
+Keep the harness **with the target**, in its workspace: `<ws>/unidbg/<Name>Harness.java`.
+The target `.so`/APK stays at `<ws>/lib/...` and is referenced by **absolute path**
+(read-only; unidbg maps it, it is not modified).
 
-Resolve the classpath once (the unidbg build is cached), then compile and run:
+Compile and run against the single prebuilt jar — **no Maven, one classpath entry**:
 
 ```bash
-UNIDBG=~/.android-re-agent/.mcp-tools/unidbg
-# 1) dependency classpath (once per machine; cached)
-mvn -q -f "$UNIDBG/pom.xml" -pl unidbg-android dependency:build-classpath \
-    -Dmdep.outputFile="$UNIDBG/cp-android.txt"
-CP="$UNIDBG/unidbg-android/target/classes:$UNIDBG/unidbg-api/target/classes:$(cat "$UNIDBG/cp-android.txt")"
-# 2) compile the harness (keep it out of the clone)
-javac -cp "$CP" -d "<ws>/unidbg/classes" "<ws>/unidbg/<Name>Harness.java"
-# 3) run it; </dev/null stops a stray debugger waiting on console input
-java -cp "<ws>/unidbg/classes:$CP" com.androidre.<pkg>.<Name>Harness < /dev/null
+JAR=~/.android-re-agent/.mcp-tools/unidbg/unidbg-all.jar
+# 1) compile the harness
+javac -cp "$JAR" -d "<ws>/unidbg/classes" "<ws>/unidbg/<Name>Harness.java"
+# 2) run it; </dev/null stops a stray debugger waiting on console input
+java -cp "<ws>/unidbg/classes:$JAR" com.androidre.<pkg>.<Name>Harness < /dev/null
 ```
 
-unidbg's own skill instead puts the harness in `unidbg-android/src/test/java/...` and runs
-via `mvn test-compile` — that works too, but the workspace-local layout above keeps the
-clone pristine and the harness beside the evidence it produced. After editing only the
-harness, re-run steps 2–3.
+After editing only the harness, re-run steps 1–2.
 
 ---
 
@@ -100,7 +90,7 @@ harness, re-run steps 2–3.
 
 A ready-to-copy, compile-verified version of the call-mode harness below is committed at
 [`examples/CallHarness.java`](examples/CallHarness.java) (the `tests/run.sh` suite compiles it
-against the provisioned unidbg). Copy it into `<ws>/unidbg/`, rename, and adapt.
+against the prebuilt jar). Copy it into `<ws>/unidbg/`, rename, and adapt.
 
 ```java
 package com.androidre.sample;
@@ -162,7 +152,8 @@ inspecting memory/registers mid-run — start unidbg's **MCP debugger** instead 
 Run a long/alive harness in the background:
 
 ```bash
-echo mcp | java -cp "<ws>/unidbg/classes:$CP" com.androidre.<pkg>.<Name>Harness > <ws>/unidbg/harness.log 2>&1 &
+JAR=~/.android-re-agent/.mcp-tools/unidbg/unidbg-all.jar
+echo mcp | java -cp "<ws>/unidbg/classes:$JAR" com.androidre.<pkg>.<Name>Harness > <ws>/unidbg/harness.log 2>&1 &
 # ready when the log says: MCP server started on port 9239
 ```
 

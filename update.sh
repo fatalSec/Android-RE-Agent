@@ -64,11 +64,11 @@ if [ -x "$HOME_DIR/.mcp-tools/ghidra-mcp-serve.sh" ] && [ -f "$BRIDGE_VENV/bin/b
 else
     info "ghidra-mcp headless server not built yet — run: $HOME_DIR/install.sh --ghidra <dir>"
 fi
-# unidbg MCP — re-register if unidbg is built (a rebuild at a new pinned ref is install.sh's job).
-if [ -d "$HOME_DIR/.mcp-tools/unidbg/unidbg-android/target/classes" ]; then
+# unidbg MCP — re-register if the prebuilt jar is present (fetching a new pinned ref is install.sh's job).
+if [ -f "$HOME_DIR/.mcp-tools/unidbg/unidbg-all.jar" ]; then
     "$PY" "$MGR" install unidbg-mcp --global || warn "unidbg-mcp refresh reported an error."
 else
-    info "unidbg not built yet — run: $HOME_DIR/install.sh (builds it from the pinned ref)"
+    info "unidbg prebuilt not present — run: $HOME_DIR/install.sh (downloads the pinned unidbg-all.jar)"
 fi
 
 # 3. Health check ------------------------------------------------------------

@@ -5,7 +5,7 @@ description: Preflight diagnostics (doctor), server status, stdio self-tests, sh
 
 # MCP Lifecycle Manager (`mcp-lifecycle`)
 
-Preflight and lifecycle ops via `manage_mcp.py`. Normal setup is out-of-session via `./install.sh` (builds headless `ghidra-mcp` `v7.1.0` for Ghidra `12.2` / JDK `25` / Maven `3.9+` / Python `3.10+`, builds unidbg from pinned ref, registers user-scoped MCPs, offers optional KB) and `./uninstall.sh`. Readiness model: `AGENTS.md`.
+Preflight and lifecycle ops via `manage_mcp.py`. Normal setup is out-of-session via `./install.sh` (builds headless `ghidra-mcp` `v7.1.0` for Ghidra `12.2` / JDK `25` / Maven `3.9+` / Python `3.10+`, downloads the pinned, checksum-verified unidbg prebuilt, registers user-scoped MCPs, offers optional KB) and `./uninstall.sh`. Readiness model: `AGENTS.md`.
 
 ## Rules
 - **Never install/register/uninstall mid-analysis.** Point the user at `./install.sh` + restart. Run mutating `manage_mcp.py` ops only on explicit user request.

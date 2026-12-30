@@ -1,6 +1,6 @@
 # Anti-Analysis & Obfuscation Playbook
 
-Loaded on demand from `java-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`.
+Loaded on demand from `java-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`.
 
 **Contents:** [APKiD fingerprinting](#apkid-fingerprinting-run-this-first) · [§1 Packed classes](#1-encrypted--packed-classes-runtime-dex-loading) · [§2 Encrypted strings](#2-encrypted-strings) · [§3 Reflection](#3-api-calls-via-reflection-targets-usually-encrypted--chain-with-2) · [§4 MBA](#4-mixed-boolean-arithmetic-mba) · [§5 Opaque predicates / CFF](#5-opaque-predicates)
 

@@ -1,6 +1,6 @@
 # Native RASP Playbook (`.so`)
 
-Loaded on demand from `native-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`.
+Loaded on demand from `native-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`.
 
 **Contents:** [Cross-cutting](#cross-cutting-read-before-the-per-technique-sections) · [Triggers & reactions](#how-checks-are-triggered--how-they-react-applies-to-every-section) · [§1 Anti-debug](#1-anti-debug) · [§2 Anti-root](#2-anti-root) · [§3 Anti-emulator](#3-anti-emulator--environment) · [§4 Anti-Frida](#4-anti-frida) · [§5 Frameworks](#5-anti-instrumentation-frameworks-xposed--zygisk--riru--lsposed) · [§6 Anti-hook](#6-anti-hook--trampoline--inline-hook-detection) · [§7 `.text` integrity](#7-anti-tamper--text-integrity-the-hooking-vs-hash-case) · [§8 APK integrity](#8-apk--dex-signature--repackaging-integrity-native-driven) · [§9 Boot integrity](#9-device--boot-integrity) · [§10 Niche](#10-other--niche-vectors) · [Reporting](#reporting-all-native-rasp)
 

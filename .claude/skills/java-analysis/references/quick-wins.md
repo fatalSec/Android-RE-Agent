@@ -1,6 +1,6 @@
 # Quick-Wins Playbook (low-hanging fruit)
 
-Loaded on demand from `java-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`.
+Loaded on demand from `java-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`.
 
 Two caveats: `code`-scope searches (`search_classes_by_keyword search_in="code"`) must pass a `package` filter on large APKs; and treat matches as **leads, not confirmed vulns** — read the surrounding method and keep provenance (`[I]`/`[U]`) until verified.
 

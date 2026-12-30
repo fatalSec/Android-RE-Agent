@@ -45,7 +45,7 @@ It reports the toolchain, the engines' registration, whether Ghidra has its plat
 - **MCP servers** (all user-scoped):
   - `jadx-headless` — Java/Dalvik decompilation & smali (JAR under `~/.android-re-agent/.mcp-tools/`).
   - `ghidra-mcp` — native `.so` analysis via the headless `ghidra-mcp` server + Python bridge (auto-started by `.mcp-tools/ghidra-mcp-serve.sh`; no GUI or plugin).
-  - `unidbg` + `unidbg-mcp` — native **emulation**: author a unidbg harness (built from a pinned ref into `.mcp-tools/unidbg`) to run `JNI_OnLoad` / a function / a slice in a real Android environment — capturing dynamic `RegisterNatives`, running a decryptor, dumping an unpacked region. Its HTTP MCP debugger (`http://localhost:9239/mcp`) drives live runs; it's ready only while a harness is running.
+  - `unidbg` + `unidbg-mcp` — native **emulation**: author a unidbg harness (compiled against a pinned, checksum-verified prebuilt `unidbg-all.jar` in `.mcp-tools/unidbg`) to run `JNI_OnLoad` / a function / a slice in a real Android environment — capturing dynamic `RegisterNatives`, running a decryptor, dumping an unpacked region. Its HTTP MCP debugger (`http://localhost:9239/mcp`) drives live runs; it's ready only while a harness is running.
   - `llm-re-wiki` — **optional, read-only** reverse-engineering knowledge base ([fatalSec/LLM-RE-WIKI](https://github.com/fatalSec/LLM-RE-WIKI)). When registered, the agent queries it to ground and cross-check findings; without it, the agent works normally.
 - **Skills** (`.claude/skills/`):
   | Skill | Purpose |
@@ -90,8 +90,8 @@ The KB is a cross-check, not an oracle: the agent keeps its provenance markers (
 | Tool | Needed for | Install (macOS) |
 | :--- | :--- | :--- |
 | **JDK 17+** (`java`, `keytool`) | jadx-headless, APK signing (**JDK 25** to build headless `ghidra-mcp` `v7.1.0`; JDK 21+ for Ghidra natives) | `brew install openjdk@25` |
-| **Maven 3.9+** | building headless `ghidra-mcp` and **unidbg** once from source | `brew install maven` |
-| **unidbg** (native emulation) | harness + MCP to run `.so` code offline; built from a pinned ref by `install.sh` (needs a JDK 8+ & Maven) | bundled — `./install.sh` builds it |
+| **Maven 3.9+** | building headless `ghidra-mcp` once from source | `brew install maven` |
+| **unidbg** (native emulation) | harness + MCP to run `.so` code offline; a pinned, SHA-256-verified prebuilt jar (JDK 8+ needed to compile/run harnesses) | downloaded — `./install.sh` fetches it |
 | **Python 3.10+** | ghidra-mcp bridge, KB server | `brew install python@3.12` |
 | **apktool** | unpack / rebuild resources & smali | `brew install apktool` |
 | **Android SDK build-tools** (`zipalign`, `apksigner`) | align & sign APKs | Android Studio SDK Manager, or `brew install --cask android-commandlinetools` |

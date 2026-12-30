@@ -1042,33 +1042,35 @@ def _readiness(jadx: dict, ghidra: dict, kb: dict, toolchain: dict) -> dict:
                  "(no GUI or plugin needed). On connection errors, check .mcp-tools/ghidra-headless.log."),
     }
 
-    # unidbg (emulation engine: built from a pinned ref into the toolkit home; its MCP is
-    # served by a *live* harness, so readiness past "built + registered" can't be probed here).
-    unidbg_built = (MCP_TOOLS_DIR / "unidbg" / "unidbg-android" / "target" / "classes").is_dir()
+    # unidbg (emulation engine: a pinned, SHA-256-verified prebuilt fat jar downloaded into the
+    # toolkit home; its MCP is served by a *live* harness, so readiness past "present + registered"
+    # can't be probed here).
+    unidbg_jar = MCP_TOOLS_DIR / "unidbg" / "unidbg-all.jar"
+    unidbg_present = unidbg_jar.is_file()
     u_reg = _mcp_registered(_registered("unidbg-mcp"))
-    if not unidbg_built:
+    if not unidbg_present:
         u_state = "not_installed"
-        u_blk = "unidbg not built"
-        u_fix = "run ./install.sh (builds unidbg from the pinned ref; needs a JDK 8+ and Maven)"
+        u_blk = "unidbg prebuilt (unidbg-all.jar) not present"
+        u_fix = "run ./install.sh (downloads the pinned, checksum-verified unidbg-all.jar)"
     elif not u_reg:
         u_state = "not_registered"
-        u_blk = "unidbg built but its MCP is not registered"
+        u_blk = "unidbg prebuilt present but its MCP is not registered"
         u_fix = "run `manage_mcp.py install unidbg-mcp --global` (or ./install.sh), then restart"
     else:
         u_state, u_blk, u_fix = "backend_unverified", None, None
     out["unidbg"] = {
-        "kind": "mcp", "installed": unidbg_built, "registered": bool(u_reg),
+        "kind": "mcp", "installed": unidbg_present, "registered": bool(u_reg),
         "attached": "ask-agent (its tool registry)", "backend_required": True,
         "backend": {
-            "build_dir": str(MCP_TOOLS_DIR / "unidbg"),
-            "built": unidbg_built,
+            "jar": str(unidbg_jar),
+            "present": unidbg_present,
             "mcp_url": UNIDBG_MCP_URL,
             "mcp_ready": "only while a unidbg harness is live and has started it (console `mcp` / McpToolkit)",
         },
         "state": u_state, "blocker": u_blk, "fix": u_fix,
-        "note": ("Emulation engine for the native-analysis unidbg-harness skill. Harnesses compile against the "
-                 "built classes; the unidbg MCP is HTTP (http://localhost:9239/mcp) and is READY only while a "
-                 "harness is running — 'can't connect' usually means no harness is live, not a missing MCP."),
+        "note": ("Emulation engine for the native-analysis unidbg-harness skill. Harnesses compile/run against "
+                 "the prebuilt unidbg-all.jar; the unidbg MCP is HTTP (http://localhost:9239/mcp) and is READY "
+                 "only while a harness is running — 'can't connect' usually means no harness is live, not a missing MCP."),
     }
 
     # llm-re-wiki (optional; attaches only if its venv can import mcp)

@@ -1,6 +1,6 @@
 # Native Anti-Analysis & Obfuscation Playbook (`.so`)
 
-Loaded on demand from `native-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`. Ghidra gives disassembly/decompilation/xrefs; resolution uses unidbg/z3/SiMBA.
+Loaded on demand from `native-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`. Ghidra gives disassembly/decompilation/xrefs; resolution uses unidbg/z3/SiMBA.
 
 **KB first (when the KB is registered).** Before resolving syscalls, decryptors, or obfuscation by hand, invoke the `knowledge-base` skill for the technique/architecture — `kb_search("arm64 syscall table")`, `kb_search("svc 0 arm64")`, `kb_search("string decryption <packer>")`, `kb_search("control flow flattening <protector>")`, `kb_search("<vendor>", topic="protectors")`. The KB often holds the full syscall table, known SVC stubs, documented decryptor shapes, and protector-specific CFF/MBA patterns — use them to drive the analysis instead of rediscovering them. (KB not registered → proceed with the Ghidra-driven steps below.)
 

@@ -1,6 +1,6 @@
 # RASP Detection Playbook (Anti-Debug / Root / Emulation / Hook / Tamper / Attestation / Pinning / Screen-capture / Accessibility / Cloning)
 
-Loaded on demand from `java-analysis`. Rules, workspace paths, and optional-KB handling: `AGENTS.md` / `SKILL.md`.
+Loaded on demand from `java-analysis`. Rules, workspace paths, and KB handling: `AGENTS.md` / `SKILL.md`.
 
 **Contents:** [§1 Anti-debug](#1-anti-debug) · [§2 Anti-root](#2-anti-root) · [§3 Anti-emulation](#3-anti-emulation) · [§4 Anti-hook](#4-anti-hook-frida--xposed) · [§5 Integrity/signature](#5-anti-tamper--integrity--signature-verification) · [§6 Attestation](#6-device--app-attestation-play-integrity-safetynet) · [§7 SSL pinning/VPN](#7-ssl-pinning--network-mitm--proxyvpn-detection) · [§8 Screen-capture/overlay](#8-screen-capture--overlay--tapjacking) · [§9 Accessibility/IME](#9-accessibility-service--input-method-abuse-detection) · [§10 Cloning](#10-app-cloning--multi-user--work-profile-detection) · [§11 Niche](#11-other--niche-name-if-seen) · [Triggers](#triggers--when-checks-run-determine-before-patching) · [Reactions](#reaction-patterns-dont-stop-at-the-first-gate) · [Reporting](#reporting-all-rasp)
 

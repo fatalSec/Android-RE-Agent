@@ -583,63 +583,48 @@ fi
 
 # Step 4b: unidbg (native emulation engine) -----------------------------------
 step "unidbg (native emulation engine)"
-# Offline CPU emulator behind the unidbg-harness skill. Its MCP debugger is
-# registered separately (HTTP, started by a live harness). Built from a pinned ref
-# so builds are reproducible; set ANDRE_SKIP_UNIDBG=1 to skip.
-UNIDBG_REPO="${ANDRE_UNIDBG_REPO:-https://github.com/zhkl0228/unidbg.git}"
-UNIDBG_REF="${ANDRE_UNIDBG_REF:-eee33675c1bd08d37f329c909eb2bd441eaec059}"   # pinned 2026-12-29
+# Offline CPU emulator behind the unidbg-harness skill. Shipped as a pinned,
+# SHA-256-verified prebuilt fat jar (all backends + deps) — no source build, no
+# Maven. Its MCP debugger is registered separately (HTTP, started by a live
+# harness). Set ANDRE_SKIP_UNIDBG=1 to skip; ANDRE_UNIDBG_URL to use a mirror.
+UNIDBG_REF="eee33675c1bd08d37f329c909eb2bd441eaec059"                    # pinned unidbg commit
+UNIDBG_TAG="${ANDRE_UNIDBG_TAG:-unidbg-eee3367}"                        # release tag holding the asset
+UNIDBG_SHA256="68e68482ad0750823b1193b6272889afdf33c7d72897e058b898c754a9098746"
+UNIDBG_URL="${ANDRE_UNIDBG_URL:-https://github.com/fatalSec/Android-RE-Agent/releases/download/$UNIDBG_TAG/unidbg-all.jar}"
 UNIDBG_DIR="$MCP_TOOLS/unidbg"
+UNIDBG_JAR="$UNIDBG_DIR/unidbg-all.jar"
+unidbg_sha_ok() {  # file  want
+    local got; got="$(shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1)"
+    [ -z "$got" ] && got="$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)"
+    [ -n "$got" ] && [ "$got" = "$2" ]
+}
 if [ "${ANDRE_SKIP_UNIDBG:-0}" = "1" ]; then
     warn "Skipping unidbg (ANDRE_SKIP_UNIDBG=1). Add later: $TARGET_DIR/install.sh"
 else
-    UJDK="$(find_jdk_ge 8)"
-    [ -z "$UJDK" ] && { offer_install "JDK (8+)" "$(pkg_hint jdk25)" && UJDK="$(find_jdk_ge 8)"; }
-    UMVN="$(command -v mvn 2>/dev/null || true)"
-    [ -z "$UMVN" ] && { offer_install "Maven" "$(pkg_hint maven)" && UMVN="$(command -v mvn 2>/dev/null || true)"; }
-    if [ -z "$UJDK" ]; then warn "No JDK (8+) — skipping unidbg build (install a JDK, then re-run)."
-    elif [ -z "$UMVN" ]; then warn "No Maven — skipping unidbg build (install it, then re-run)."
+    mkdir -p "$UNIDBG_DIR"
+    if [ -f "$UNIDBG_JAR" ] && unidbg_sha_ok "$UNIDBG_JAR" "$UNIDBG_SHA256"; then
+        ok "unidbg prebuilt already present and verified."
     else
-        BUILD_UNIDBG=1
-        if [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
-            if [ "$ARG_YES" -eq 0 ] && have_tty; then
-                case "$(prompt_user "Existing unidbg build at $UNIDBG_DIR. Reuse it [r] or rebuild clean [b]? [r/b, default r]: " "r")" in
-                    b|B) rm -rf "$UNIDBG_DIR" ;;
-                    *) BUILD_UNIDBG=0; ok "Reusing existing unidbg build." ;;
-                esac
+        info "Downloading unidbg prebuilt ($UNIDBG_TAG, ~29 MB)..."
+        if curl -fsSL --retry 2 --connect-timeout 20 -o "$UNIDBG_JAR.tmp" "$UNIDBG_URL"; then
+            if unidbg_sha_ok "$UNIDBG_JAR.tmp" "$UNIDBG_SHA256"; then
+                mv -f "$UNIDBG_JAR.tmp" "$UNIDBG_JAR"
+                ok "Downloaded + verified unidbg-all.jar (SHA-256 ok)."
             else
-                BUILD_UNIDBG=0; ok "Reusing existing unidbg build."
+                rm -f "$UNIDBG_JAR.tmp"
+                warn "unidbg prebuilt FAILED checksum (expected $UNIDBG_SHA256) — refusing it. Native emulation unavailable."
             fi
+        else
+            rm -f "$UNIDBG_JAR.tmp"
+            warn "unidbg prebuilt download failed from $UNIDBG_URL — native emulation (unidbg-harness) unavailable. Set ANDRE_UNIDBG_URL to a reachable mirror and re-run."
         fi
-        if [ "$BUILD_UNIDBG" -eq 1 ]; then
-            info "Building unidbg ($UNIDBG_REF) — one-time shallow clone + compile, can take a few minutes..."
-            rm -rf "$UNIDBG_DIR"; mkdir -p "$UNIDBG_DIR"
-            # Pin to the exact commit via a shallow fetch (works for a SHA, unlike --branch).
-            if ( cd "$UNIDBG_DIR" && git init -q && git remote add origin "$UNIDBG_REPO" \
-                 && git fetch -q --depth 1 origin "$UNIDBG_REF" && git checkout -q FETCH_HEAD ); then
-                if ( cd "$UNIDBG_DIR" && JAVA_HOME="$UJDK" PATH="$UJDK/bin:$PATH" \
-                     "$UMVN" -q -pl unidbg-android -am -Dmaven.test.skip=true -Dgpg.skip=true \
-                     -Dmaven.javadoc.skip=true -Dsource.skip=true install ) >/dev/null 2>&1 \
-                   && [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
-                    ok "Built unidbg (unidbg-api + unidbg-android)."
-                    # Pre-resolve the harness dependency classpath so the first harness run is instant.
-                    ( cd "$UNIDBG_DIR" && JAVA_HOME="$UJDK" PATH="$UJDK/bin:$PATH" "$UMVN" -q -pl unidbg-android \
-                        dependency:build-classpath -Dmdep.outputFile="$UNIDBG_DIR/cp-android.txt" ) >/dev/null 2>&1 \
-                        && ok "Cached harness classpath: $UNIDBG_DIR/cp-android.txt" \
-                        || warn "Could not pre-resolve harness classpath (harnesses still build on demand)."
-                else
-                    warn "unidbg build failed — re-run to see output: cd $UNIDBG_DIR && JAVA_HOME=$UJDK mvn -pl unidbg-android -am -Dgpg.skip=true install"
-                fi
-            else
-                warn "Shallow fetch of $UNIDBG_REPO@$UNIDBG_REF failed (network/ref) — skipping unidbg."
-            fi
-        fi
-        # Register the unidbg MCP debugger (HTTP; ready only while a harness has started it).
-        if [ -d "$UNIDBG_DIR/unidbg-android/target/classes" ]; then
-            if "$PY" "$MGR" install unidbg-mcp --global; then
-                ok "Registered unidbg-mcp (HTTP http://localhost:9239/mcp, user scope)."
-            else
-                warn "unidbg-mcp registration failed — run: $PY $MGR install unidbg-mcp --global"
-            fi
+    fi
+    # Register the unidbg MCP debugger (HTTP; ready only while a harness has started it).
+    if [ -f "$UNIDBG_JAR" ]; then
+        if "$PY" "$MGR" install unidbg-mcp --global; then
+            ok "Registered unidbg-mcp (HTTP http://localhost:9239/mcp, user scope)."
+        else
+            warn "unidbg-mcp registration failed — run: $PY $MGR install unidbg-mcp --global"
         fi
     fi
 fi
@@ -765,7 +750,7 @@ for cap in ("skills", "toolchain", "jadx_headless", "ghidra_mcp", "unidbg", "llm
         msg += ": ready" + (" — restart so it attaches" if v.get("kind") == "mcp" else "")
     elif st == "backend_unverified":
         if cap == "unidbg":
-            msg += ": built + MCP registered — harnesses compile on demand; the MCP is live only while a harness runs"
+            msg += ": prebuilt present + MCP registered — harnesses compile against unidbg-all.jar; the MCP is live only while a harness runs"
         else:
             msg += ": headless server jar + launcher ready — auto-starts on first use; verify with a live tool call"
     else:
