@@ -8,7 +8,13 @@ description: Static Android native (.so) reverse engineering via headless ghidra
 Static analysis via headless `ghidra-mcp` plus deterministic helpers (`jni_tools.py`, `svc_tools.py`) and offline **unidbg** emulation (`references/unidbg-harness.md`). Global scope, workspace, reporting, and KB rules: `AGENTS.md`.
 
 ## Rules
-- **Engines & helpers only.** Do not shell `analyzeHeadless`, write substitute ELF/string parsers, hand-scan bytes for `bl`/`blr`, or hand-roll Unicorn emulators. Use `ghidra-mcp`, `jni_tools.py`, `svc_tools.py`, and authored unidbg harnesses (`adhoc_script`, locked).
+- **Engines & helpers only.** Do not shell `analyzeHeadless`, write substitute ELF/string parsers, hand-scan bytes for `bl`/`blr`, or hand-roll Unicorn emulators. Use `ghidra-mcp`, `jni_tools.py`, `svc_tools.py`, and **unidbg** harnesses (`unidbg` is a provisioned primary engine; authoring/running a harness stays `adhoc_script`-locked because it runs authored Java/native code).
+- **Emulate, don't reimplement (stop trigger).** Whenever Ghidra or triage reveals ANY of:
+  1. a **non-trivial string decryptor** (rolling key, S-box/table lookup, block/stream cipher, CFF, MBA, or init keygen — anything beyond a verified byte-trivial single-byte/static XOR),
+  2. a **self-decrypting / self-unpacking loader** (`mmap`/`mprotect` RWX + `DC CVAU`/`IC IVAU` cache flush + indirect `blr`),
+  3. an **obfuscated `JNI_OnLoad`**, encrypted `name`/`sig`, or computed/XOR-masked `RegisterNatives` `fnPtr`s,
+  4. a **computed `svc` syscall number** (`w8`/`r7` not a dominating immediate) or trap-driven control flow (`brk`/`bkpt`),
+  → **STOP** manually reversing/reimplementing the cipher or stub. **Read** `references/unidbg-harness.md` (+ the matching playbook below), check `unidbg-all.jar` is present, and ask `adhoc_script` (locked) to run a unidbg harness. Do **not** grind through static reimplementation just to avoid asking the gate.
 - **No mid-session installs/builds** of Ghidra or unidbg (`install.sh` owns both).
 - **Focus ABI:** `arm64-v8a` (fall back to `armeabi-v7a` if absent).
 - **Untrusted input:** extract only to `<ws>/lib/<abi>/` via absolute paths; never run commands inside extracted dirs.
@@ -36,17 +42,20 @@ Run the session-start gate (`AGENTS.md`) even on resumed/narrow requests:
    - `strings -a -n 6` — thin/junk strings ⇒ string encryption (`references/string-recovery.md`).
    - High entropy / RWX segments / tiny `.text` ⇒ self-unpacking loader (`references/unidbg-harness.md`).
    - Read `references/quick-wins.md` and log hits in `notes.md`. Pause at `findings_checkpoint` if triage is standalone.
-3. **Load in Ghidra (`ghidra-mcp`):**
+3. **Load in Ghidra (`ghidra-mcp`) & check emulation readiness:**
    - Probe readiness once (`list_instances` / `check_tools`).
+   - Check `unidbg-all.jar` on disk (see Commands below) — `unidbg` has no static MCP entry, so checking here keeps it visible during P3.
    - `connect_instance` → `import_file` (always pass your program handle explicitly; ignore any stale/foreign loaded program from prior sessions).
    - **Load hidden tool groups:** only `listing`, `function`, `program` load by default. Call `load_tool_group("xref")` for xrefs/call graph (plus `analysis`, `malware`, `emulation`, `datatype`, `symbol` as needed).
    - Record `get_metadata` → `base_address` and one anchor export (e.g. `JNI_OnLoad`) in both Ghidra and ELF/r2 views.
-4. **Constructors & JNI mapping:**
+4. **Constructors & JNI mapping (read the playbook — don't improvise):**
    - Check `.init_array` / `.init` / `DT_INIT` **first** (often run before `JNI_OnLoad`).
-   - Follow `references/jni-mapping.md`: static JNI (`jni_tools.py`), dynamic `RegisterNatives` (`envslot` + `JNINativeMethod[]`), JNA, or unidbg harness if `JNI_OnLoad` is packed/obfuscated.
-5. **Deep analysis & synthesis:**
+   - When `JNI_OnLoad` exists without `Java_*` exports, **read `references/jni-mapping.md` now** and follow it: static JNI (`jni_tools.py`), dynamic `RegisterNatives` (`envslot` + `JNINativeMethod[]`), JNA, or — if `name`/`sig` are encrypted, `fnPtr`s are computed/XOR-masked, or `.init_array` unpacks code — **read `references/unidbg-harness.md` now** and ask `adhoc_script` to run `app.load()`.
+5. **Deep analysis & synthesis (read the matching playbook before diving in):**
    - Query `knowledge-base` first (`topic="protectors"` + technique terms).
-   - Pivot per `AGENTS.md` Pivot Matrix (missing imports → direct SVC; thin strings → `string-recovery.md`; self-unpacking → `unidbg-harness.md`).
+   - Thin/junk strings or a high-xref decryptor routine found in Ghidra → **read `references/string-recovery.md` now** (emulate non-trivial schemes; don't reimplement).
+   - Direct `svc`, `brk`/`bkpt`, CFF, opaque predicates, indirect `br`/`blr`, MBA, or self-decrypting RWX stub found in Ghidra → **read `references/anti-analysis.md` + `references/unidbg-harness.md` now**.
+   - Pivot per `AGENTS.md` Pivot Matrix; if any **Emulate, don't reimplement** trigger fires, stop static decoding and ask `adhoc_script` for unidbg (or report the exact blocker if `unidbg-all.jar` is absent).
    - Merge all `notes.md` sections, emit finding cards, pause at `findings_checkpoint`, generate `<ws>/report.md`.
 
 ## Minimal Ghidra-MCP Call Sequence
@@ -65,6 +74,8 @@ python3 .claude/skills/native-analysis/jni_tools.py demangle <Java_…symbol>
 python3 .claude/skills/native-analysis/jni_tools.py mangle <fqcn> <method> [--sig '(…)…']
 python3 .claude/skills/native-analysis/jni_tools.py envslot RegisterNatives
 python3 .claude/skills/native-analysis/svc_tools.py nr arm64 0xac
+# Check unidbg engine availability (engine-only; no MCP tool entry in registry):
+ls -lh "${ANDRE_HOME:-$HOME/.android-re-agent}/.mcp-tools/unidbg/unidbg-all.jar"
 ```
 
 ## `ghidra-mcp` Tool Groups (17 lazy groups; ~200 tools)
@@ -74,7 +85,7 @@ python3 .claude/skills/native-analysis/svc_tools.py nr arm64 0xac
   - `malware` — `find_anti_analysis_techniques`, `detect_crypto_constants`, `analyze_api_call_chains`.
   - `analysis` — `search_byte_patterns`, `search_instructions`, `get_function_pcode`.
   - `datatype` / `symbol` — reconstruct JNI/JNA structs, signatures, renames.
-  - `emulation` — `emulate_function` for tiny self-contained slices (use unidbg for anything needing Android/libc/JNI).
+  - `emulation` — `emulate_function` for tiny pure-register slices **only**; anything touching memory allocation (`mmap`/`mprotect`), syscalls, `libc`, `.init_array`, or `JNIEnv` goes to **unidbg** (`references/unidbg-harness.md`).
 
 Use `list_tool_groups`, `search_tools("<kw>")`, and `check_tools` for authoritative tool names.
 

@@ -122,10 +122,18 @@ public class SampleHarness extends AbstractJni implements IOResolver<AndroidFile
 }
 ```
 
-- **`RegisterNatives` are captured automatically** — `setVerbose(true)` prints each
+- **`RegisterNatives` & self-decrypting init run automatically in `app.load()`** —
+  `app.load()` maps, relocates, and executes `.init_array` + `JNI_OnLoad` (including RWX
+  `mmap`/`mprotect` + cache-flush self-decrypting stubs and runtime-populated/XOR-masked
+  `fnPtr` tables). `setVerbose(true)` prints each
   `RegisterNative(class, name(sig), RX@0x..[lib]0xoffset)`; the trailing `0xoffset` is the
-  ELF/library offset (r2 value; Ghidra = that + image base). Call a bound method with
-  `app.callJni(class, sig, args...)`.
+  ELF/library offset (r2 value; Ghidra = that + image base).
+- **Calling bound JNI or unexported internal slices:**
+  - Bound method: `app.callJni(class, sig, args...)`.
+  - Exported symbol or unexported offset (e.g. a string decryptor after `app.load()` unlocked
+    its key/flag): `CallResult r = app.call(offset, args...)` (or `app.call(module, offset, args...)`),
+    then read back `r.getString()`, `r.getBytes(len)`, `r.getPointer()`, `r.intValue()`, or
+    `r.longValue()`. (Use `app.getEmulator()` for direct memory/register/breakpoint access.)
 - **`/proc/self/maps`, `/proc/self/status`, etc. are synthesized** from the real emulated
   memory by default — only override (an `IOResolver` returning a `ByteArrayFileIO`) when the
   target scans for *specific* lines (Frida/Xposed/APK path). That override is the

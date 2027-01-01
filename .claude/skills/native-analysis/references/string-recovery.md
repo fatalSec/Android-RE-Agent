@@ -50,9 +50,13 @@ feed the emulator (or decode by hand for trivial schemes).
 | **Per-string unique key** | each literal independently keyed | **emulate per call site** (no shared keystream) |
 | **Whole-`.rodata` decrypt at init** | constructor decrypts a blob (packer-like) | **emulate the init slice**, or static boundary (below) |
 
-**The emulate path (most of the table) → `→ Pivot:` `references/unidbg-harness.md`:** in a harness,
-call the decryptor with a real input — by its registered JNI method (`app.callJni(...)`) or by offset
-(`app.call(offset, …)`) — and read back the output buffer; the decryptor's own `libc` calls just work.
+**The emulate path (most of the table) → `→ Pivot:` `references/unidbg-harness.md`:** ask
+`adhoc_script` (locked) to run a harness rather than reimplementing the cipher to avoid the prompt.
+In the harness, `app.load()` runs `.init_array` + `JNI_OnLoad` (including any self-decrypting stub
+that initializes the key/flag table or XOR-masked `RegisterNatives` `fnPtr`s), then call the decryptor
+with a real input — by its registered JNI method (`app.callJni(...)`) or by offset
+(`CallResult r = app.call(offset, …)` → `r.getString()` / `r.getBytes(len)`) — and read back the
+output buffer; the decryptor's own `libc` calls just work.
 If the decryptor is hidden behind packed/relocated code or dynamic `RegisterNatives`, load the library
 under the harness so `JNI_OnLoad`/`.init_array` run (self-unpacking included) and the VM captures the
 decryptor's `fn_ptr` (`references/jni-mapping.md`). **Batch-decode:** enumerate the call-site args

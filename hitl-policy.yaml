@@ -143,11 +143,15 @@ decisions:
     handling: ask
     locked: true
     default: ask
-    summary: Authoring/running custom analysis script or unidbg harness instead of
-             provisioned engines (ELF/DEX parser, disassembler, analyzeHeadless harness, unpacker).
-    note: Does not gate prescribed tooling (APKiD, readelf/nm/strings/checksec, unzip,
-          jni_tools.py/svc_tools.py, z3/SiMBA). Re-ask every session, including re-running
-          a harness written in a prior session.
+    summary: Authoring/running a custom analysis script (substitute ELF/DEX parser,
+             disassembler, analyzeHeadless harness, unpacker) OR a unidbg Java harness.
+    note: Does not gate prescribed CLI helpers (APKiD, readelf/nm/strings/checksec, unzip,
+          jni_tools.py/svc_tools.py, z3/SiMBA). unidbg IS a provisioned primary engine—it
+          stays locked only because its harness executes authored Java/native code. When a
+          native emulation trigger fires (non-trivial decryptor, self-decrypting loader,
+          masked RegisterNatives), stop and ask this gate instead of hand-reimplementing
+          ciphers/stubs statically to avoid asking. Re-ask every session, including re-running
+          a prior session's harness.
 
   modify_target:
     handling: ask

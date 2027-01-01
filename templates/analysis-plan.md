@@ -9,6 +9,7 @@ HOW THIS IS USED (do not make the user open this file):
      Transcribe each comment into the step's `review:` line, flip Status, replay the diff, re-confirm.
   4. Execute ONLY after Status = approved. Keep step ids STABLE as the plan evolves (append P7, P8…; never renumber).
 Flag every step that will hit a locked/expensive decision in `gate:` so review doubles as advance consent notice.
+If recon sees thin native strings, a stripped JNI_OnLoad-only .so, or packing/loaders, note a conditional unidbg emulation step (`gate: adhoc_script (locked) + expensive_step`) up front so P3 proposes emulation instead of reimplementing ciphers/stubs statically. (Plan approval never pre-approves a locked gate.)
 -->
 
 # Analysis plan — <app label / package>
